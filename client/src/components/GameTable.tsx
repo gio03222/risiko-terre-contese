@@ -1,0 +1,1165 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Bot,
+  Check,
+  Flag,
+  Globe,
+  Layers,
+  LogOut,
+  Minus,
+  ScrollText,
+  Shield,
+  SkipForward,
+  Smartphone,
+  Sparkles,
+  Swords,
+  Target,
+  Trophy,
+  WifiOff,
+  Wrench,
+  Zap,
+} from 'lucide-react';
+import {
+  ADJACENCY,
+  PLAYER_COLOR_META,
+  TERRITORY_BY_ID,
+  hasValidTris,
+  maxAttackerDice,
+  type GameAction,
+  type PlayerColor,
+  type PlayerGameView,
+  type RoomPublicState,
+  type TerritoryId,
+} from '@risiko/shared';
+import { useShakeToRoll } from '../lib/useShake';
+import { DebugPanel } from './DebugPanel';
+import { DefenseChoiceModal } from './DefenseChoiceModal';
+import { DiceOverlay, type CombatRollBatch } from './DiceOverlay';
+import { Die3D } from './Die3D';
+import { MapBoard, type MarkerOverride } from './MapBoard';
+import {
+  CardsModal,
+  ContinentsModal,
+  GameOverModal,
+  LogModal,
+  ObjectiveModal,
+} from './OverlayPanels';
+
+interface GameTableProps {
+  room: RoomPublicState;
+  game: PlayerGameView;
+  combatBatch: CombatRollBatch | null;
+  onConsumeCombatBatch: (batchId: number) => void;
+  debugEnabledInUrl: boolean;
+  errorToast: string | null;
+  onAction: (action: GameAction) => void;
+  onBotTakeover: (seatId: string) => void;
+  onBackToLobby: () => void;
+  onLeaveRoom: () => void;
+}
+
+const PHASE_LABELS: Record<PlayerGameView['phase'], string> = {
+  INITIAL_PLACEMENT: 'Piazzamento Iniziale',
+  REINFORCE: 'Fase 1 · Rinforzi',
+  ATTACK: 'Fase 2 · Attacco',
+  DEFENSE_CHOICE: 'Scelta Dadi Difesa',
+  CONQUEST_MOVE: 'Avanzata Post-Conquista',
+  FORTIFY: 'Fase 3 · Spostamento',
+  GAME_OVER: 'Partita Terminata',
+};
+
+export const GameTable: React.FC<GameTableProps> = ({
+  room,
+  game,
+  combatBatch,
+  onConsumeCombatBatch,
+  debugEnabledInUrl,
+  errorToast,
+  onAction,
+  onBotTakeover,
+  onBackToLobby,
+  onLeaveRoom,
+}) => {
+  const [selectedFrom, setSelectedFrom] = useState<TerritoryId | null>(null);
+  const [selectedTo, setSelectedTo] = useState<TerritoryId | null>(null);
+  const [attackDice, setAttackDice] = useState<1 | 2 | 3>(3);
+  const [sliderCount, setSliderCount] = useState<number>(1);
+  const [quickTapPlace, setQuickTapPlace] = useState<boolean>(false);
+  const [isDiceRolling, setIsDiceRolling] = useState<boolean>(false);
+
+  const [openModal, setOpenModal] = useState<
+    'objective' | 'cards' | 'continents' | 'log' | null
+  >(null);
+  const [hideGameOverModal, setHideGameOverModal] = useState(false);
+
+  const [debugOpen, setDebugOpen] = useState(debugEnabledInUrl);
+  const [markerOverrides, setMarkerOverrides] = useState<
+    Partial<Record<TerritoryId, MarkerOverride>>
+  >({});
+
+  const myPlayer = game.players.find((p) => p.id === game.myPlayerId);
+  const activePlayer = game.players.find((p) => p.id === game.currentTurnPlayerId);
+  const isMyTurn = Boolean(game.myPlayerId && game.myPlayerId === game.currentTurnPlayerId);
+  const isHost = room.hostSeatId === game.myPlayerId;
+
+  const isSimultaneousSetup =
+    game.phase === 'INITIAL_PLACEMENT' && game.settings.initialPlacementMode === 'simultaneous';
+  const canActInInitialSetup = isSimultaneousSetup
+    ? Boolean(myPlayer && !myPlayer.eliminated)
+    : isMyTurn;
+
+  const readyPlayersCount = useMemo(
+    () => game.players.filter((p) => p.initialPlacementDone).length,
+    [game.players]
+  );
+
+  const playerColorById = useMemo(() => {
+    const map: Record<string, PlayerColor> = {};
+    for (const p of game.players) {
+      map[p.id] = p.color;
+    }
+    return map;
+  }, [game.players]);
+
+  // Reset selezione quando cambia fase o giocatore di turno
+  useEffect(() => {
+    if (!isSimultaneousSetup) {
+      setSelectedFrom(null);
+      setSelectedTo(null);
+    }
+  }, [game.phase, game.currentTurnPlayerId, isSimultaneousSetup]);
+
+  // Aggiorna lo slider per CONQUEST_MOVE
+  useEffect(() => {
+    if (game.phase === 'CONQUEST_MOVE' && game.pendingConquest) {
+      setSliderCount(game.pendingConquest.maxArmies);
+    }
+  }, [game.phase, game.pendingConquest]);
+
+  // Se il giocatore ha >= 5 carte all'inizio della propria fase REINFORCE, apri subito il pannello Carte
+  useEffect(() => {
+    if (isMyTurn && game.phase === 'REINFORCE' && game.myHand.length >= 5) {
+      setOpenModal('cards');
+    }
+  }, [isMyTurn, game.phase, game.myHand.length]);
+
+  useEffect(() => {
+    if (game.phase === 'GAME_OVER') {
+      setHideGameOverModal(false);
+    }
+  }, [game.phase]);
+
+  // Bersagli evidenziati sulla mappa
+  const highlightedTargets = useMemo(() => {
+    const s = new Set<TerritoryId>();
+    if (!isMyTurn || !selectedFrom) return s;
+
+    if (game.phase === 'ATTACK') {
+      for (const n of ADJACENCY[selectedFrom]) {
+        if (game.territories[n]?.ownerId !== game.myPlayerId) {
+          s.add(n);
+        }
+      }
+    } else if (game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn) {
+      for (const n of ADJACENCY[selectedFrom]) {
+        if (game.territories[n]?.ownerId === game.myPlayerId) {
+          s.add(n);
+        }
+      }
+    }
+    return s;
+  }, [
+    isMyTurn,
+    selectedFrom,
+    game.phase,
+    game.territories,
+    game.myPlayerId,
+    game.fortifyUsedThisTurn,
+  ]);
+
+  const handleTerritoryClick = (id: TerritoryId) => {
+    if (debugOpen) {
+      setSelectedFrom(id);
+      return;
+    }
+
+    const terr = game.territories[id];
+    if (!terr) return;
+
+    if (game.phase === 'INITIAL_PLACEMENT') {
+      if (!canActInInitialSetup || myPlayer?.initialPlacementDone) return;
+      if (terr.ownerId !== game.myPlayerId) return;
+      if (quickTapPlace && (myPlayer?.reserveArmies ?? 0) > 0) {
+        onAction({ type: 'PLACE_INITIAL', territory: id, count: 1 });
+      } else {
+        setSelectedFrom(id);
+        setSliderCount(Math.max(1, Math.min(3, myPlayer?.reserveArmies ?? 1)));
+      }
+      return;
+    }
+
+    if (!isMyTurn) return;
+
+    if (game.phase === 'REINFORCE') {
+      if (terr.ownerId !== game.myPlayerId) return;
+      if (game.myHand.length >= 5) {
+        setOpenModal('cards');
+        return;
+      }
+      if (quickTapPlace && (myPlayer?.reserveArmies ?? 0) > 0) {
+        onAction({ type: 'PLACE_REINFORCEMENT', territory: id, count: 1 });
+      } else {
+        setSelectedFrom(id);
+        setSliderCount(Math.max(1, myPlayer?.reserveArmies ?? 1));
+      }
+      return;
+    }
+
+    if (game.phase === 'ATTACK') {
+      if (terr.ownerId === game.myPlayerId) {
+        if (terr.armies >= 2) {
+          setSelectedFrom(id);
+          setSelectedTo(null);
+          setAttackDice(maxAttackerDice(terr.armies) as 1 | 2 | 3);
+        } else {
+          setSelectedFrom(null);
+          setSelectedTo(null);
+        }
+      } else if (selectedFrom && highlightedTargets.has(id)) {
+        setSelectedTo(id);
+        const maxD = maxAttackerDice(game.territories[selectedFrom].armies) as 1 | 2 | 3;
+        setAttackDice(maxD);
+      }
+      return;
+    }
+
+    if (game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn) {
+      if (terr.ownerId !== game.myPlayerId) return;
+      if (!selectedFrom) {
+        if (terr.armies >= 2) {
+          setSelectedFrom(id);
+          setSelectedTo(null);
+        }
+      } else if (id === selectedFrom) {
+        setSelectedFrom(null);
+        setSelectedTo(null);
+      } else if (highlightedTargets.has(id)) {
+        setSelectedTo(id);
+        setSliderCount(Math.max(1, game.territories[selectedFrom].armies - 1));
+      } else if (terr.armies >= 2) {
+        setSelectedFrom(id);
+        setSelectedTo(null);
+      }
+    }
+  };
+
+  // Mantieni attackDice valido se le armate su selectedFrom calano dopo un lancio
+  useEffect(() => {
+    if (game.phase === 'ATTACK' && selectedFrom) {
+      const fromTerr = game.territories[selectedFrom];
+      if (!fromTerr || fromTerr.ownerId !== game.myPlayerId || fromTerr.armies < 2) {
+        setSelectedFrom(null);
+        setSelectedTo(null);
+      } else {
+        const maxD = maxAttackerDice(fromTerr.armies) as 1 | 2 | 3;
+        if (attackDice > maxD) setAttackDice(maxD);
+        if (selectedTo && game.territories[selectedTo]?.ownerId === game.myPlayerId) {
+          if (game.territories[selectedTo].armies >= 2) {
+            setSelectedFrom(selectedTo);
+          }
+          setSelectedTo(null);
+        }
+      }
+    }
+  }, [game.territories, game.phase, selectedFrom, selectedTo, attackDice, game.myPlayerId]);
+
+  const canRollAttackNow = Boolean(
+    isMyTurn && game.phase === 'ATTACK' && selectedFrom && selectedTo && !isDiceRolling
+  );
+
+  const launchSingleAttack = useCallback(() => {
+    if (!canRollAttackNow || !selectedFrom || !selectedTo) return;
+    onAction({
+      type: 'ATTACK',
+      from: selectedFrom,
+      to: selectedTo,
+      dice: attackDice,
+      blitz: false,
+    });
+  }, [canRollAttackNow, selectedFrom, selectedTo, attackDice, onAction]);
+
+  // Supporto Shake su mobile durante la preparazione del lancio d'attacco
+  const { shakeSupported, shakePermission, requestShakePermission } = useShakeToRoll({
+    enabled: canRollAttackNow,
+    onShake: launchSingleAttack,
+  });
+
+  const myHandHasTris = useMemo(
+    () => hasValidTris(game.myHand.map((c) => c.id)),
+    [game.myHand]
+  );
+
+  // Controllo Blitz disabilitato se il difensore selezionato ha scelta manuale attiva (>=2 armate, umano, connesso)
+  const targetDefenderManualChoice = useMemo(() => {
+    if (!selectedTo) return false;
+    const toTerr = game.territories[selectedTo];
+    if (!toTerr || toTerr.armies < 2) return false;
+    const defPlayer = game.players.find((p) => p.id === toTerr.ownerId);
+    if (!defPlayer) return false;
+    return !defPlayer.autoMaxDefense && !defPlayer.isBot && defPlayer.connected;
+  }, [selectedTo, game.territories, game.players]);
+
+  const remainingInitialSlice = Math.min(
+    3 - game.initialPlacedThisSlice,
+    myPlayer?.reserveArmies ?? 0
+  );
+
+  return (
+    <div className="w-full h-full flex flex-col bg-slate-950 overflow-hidden">
+      {/* BARRA SUPERIORE COMPATTA */}
+      <header className="shrink-0 bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-20">
+        {/* Lista pill giocatori in ordine di turno */}
+        <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll max-w-full py-0.5">
+          <span className="hidden md:inline-block font-mono text-xs font-bold text-amber-400 mr-1">
+            {room.roomCode}
+          </span>
+          {game.players.map((p) => {
+            const meta = PLAYER_COLOR_META[p.color];
+            const isCurrent =
+              !isSimultaneousSetup &&
+              p.id === game.currentTurnPlayerId &&
+              game.phase !== 'GAME_OVER';
+            const isReadyInSimSetup = isSimultaneousSetup && p.initialPlacementDone;
+            const isMe = p.id === game.myPlayerId;
+
+            return (
+              <div
+                key={p.id}
+                className={`px-2.5 py-1 rounded-xl border text-xs flex items-center gap-1.5 shrink-0 transition ${
+                  p.eliminated
+                    ? 'opacity-35 line-through border-slate-800 bg-slate-950'
+                    : isCurrent
+                      ? 'bg-slate-800 border-amber-400 ring-1 ring-amber-400/60 shadow'
+                      : isReadyInSimSetup
+                        ? 'bg-emerald-950/50 border-emerald-500/50'
+                        : 'bg-slate-950/70 border-slate-800'
+                }`}
+              >
+                <span
+                  className="w-3 h-3 rounded-full border border-white/60 shrink-0"
+                  style={{ backgroundColor: meta.hex }}
+                />
+                <span className="font-bold text-white max-w-[6.5rem] truncate">
+                  {p.name}
+                  {isMe ? ' (Tu)' : ''}
+                </span>
+                {isReadyInSimSetup && (
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="Pronto" />
+                )}
+                {p.isBot && <Bot className="w-3 h-3 text-sky-400 shrink-0" />}
+                {!p.connected && !p.isBot && (
+                  <WifiOff className="w-3 h-3 text-rose-400 shrink-0" />
+                )}
+                <span className="text-[11px] text-slate-400 font-mono">
+                  {p.territoryCount}T·{p.totalArmies}A·{p.cardCount}C
+                </span>
+                {isHost && !p.connected && !p.isBot && !p.eliminated && (
+                  <button
+                    type="button"
+                    onClick={() => onBotTakeover(p.id)}
+                    title="Affida giocatore disconnesso al Bot IA"
+                    className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-[10px] font-bold"
+                  >
+                    →Bot
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Stato fase + Toggle personale autoMaxDefense + Debug/Esci */}
+        <div className="flex items-center gap-1.5 ml-auto">
+          <div className="px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+            {isSimultaneousSetup ? (
+              <>
+                <span className="text-emerald-400 font-bold">Piazzamento Simultaneo</span>
+                <span className="text-slate-300">
+                  · Pronti {readyPlayersCount}/{game.players.length}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-amber-400 font-bold">{PHASE_LABELS[game.phase]}</span>
+                {activePlayer && game.phase !== 'GAME_OVER' && (
+                  <span className="hidden sm:inline text-slate-400">
+                    · {isMyTurn ? 'Tocca a TE' : activePlayer.name}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          {myPlayer && !myPlayer.eliminated && (
+            <button
+              type="button"
+              onClick={() =>
+                onAction({
+                  type: 'SET_AUTO_MAX_DEFENSE',
+                  autoMaxDefense: !myPlayer.autoMaxDefense,
+                })
+              }
+              title="Impostazione personale: difesa automatica col massimo dei dadi oppure scelta manuale (15s)"
+              className={`px-2.5 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+                myPlayer.autoMaxDefense
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {myPlayer.autoMaxDefense ? 'Difesa Auto' : 'Difesa Manuale'}
+              </span>
+            </button>
+          )}
+
+          {debugEnabledInUrl && (
+            <button
+              type="button"
+              onClick={() => setDebugOpen((v) => !v)}
+              title="Pannello Debug Mappa"
+              className={`p-1.5 rounded-xl border text-xs transition ${
+                debugOpen
+                  ? 'bg-amber-500 border-amber-300 text-slate-950'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              <Wrench className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onLeaveRoom}
+            title="Abbandona tavolo"
+            className="p-1.5 rounded-xl bg-slate-800 hover:bg-rose-500/20 border border-slate-700 text-slate-300 hover:text-rose-300 transition"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* AREA MAPPA CENTRALE A TUTTO SCHERMO */}
+      <main className="relative flex-1 min-h-0">
+        <MapBoard
+          territories={game.territories}
+          playerColorById={playerColorById}
+          selectedTerritory={
+            game.phase === 'CONQUEST_MOVE' && game.pendingConquest
+              ? game.pendingConquest.from
+              : selectedFrom
+          }
+          secondaryTerritory={
+            game.phase === 'CONQUEST_MOVE' && game.pendingConquest
+              ? game.pendingConquest.to
+              : selectedTo
+          }
+          highlightedTargets={highlightedTargets}
+          onTerritoryClick={handleTerritoryClick}
+          debugMode={debugOpen}
+          markerOverrides={markerOverrides}
+          onDebugMarkerMove={(id, x, y) =>
+            setMarkerOverrides((prev) => ({ ...prev, [id]: { x, y } }))
+          }
+        />
+
+        {/* Toast errore eventuale */}
+        {errorToast && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold shadow-xl">
+            {errorToast}
+          </div>
+        )}
+
+        {/* Arena 3D Animazione Dadi Lanciati (guidata esclusivamente da eventi DICE_ROLLED univoci) */}
+        <DiceOverlay
+          batch={combatBatch}
+          players={game.players}
+          onRollingChange={setIsDiceRolling}
+          onConsume={onConsumeCombatBatch}
+        />
+
+        {/* Pannello Debug (?debug=1) */}
+        {debugOpen && (
+          <DebugPanel
+            overrides={markerOverrides}
+            selectedTerritory={selectedFrom}
+            onSelectTerritory={(id) => setSelectedFrom(id)}
+            onUpdateCoord={(id, x, y) =>
+              setMarkerOverrides((prev) => ({ ...prev, [id]: { x, y } }))
+            }
+            onReset={() => setMarkerOverrides({})}
+            onClose={() => setDebugOpen(false)}
+          />
+        )}
+
+        {/* Popup / Banner Scelta Dadi Difesa (15s) */}
+        {game.phase === 'DEFENSE_CHOICE' && game.pendingDefense && (
+          <DefenseChoiceModal
+            pending={game.pendingDefense}
+            myPlayerId={game.myPlayerId}
+            players={game.players}
+            territories={game.territories}
+            onChooseDefenseDice={(dice, enableAutoMax) =>
+              onAction({ type: 'DEFEND_DICE', dice, enableAutoMax })
+            }
+          />
+        )}
+
+        {/* WIDGET PIAZZAMENTO INIZIALE SIMULTANEO (attivo per tutti i giocatori contemporaneamente) */}
+        {isSimultaneousSetup && canActInInitialSetup && !debugOpen && myPlayer && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(95vw,36rem)] pointer-events-none">
+            <div className="pointer-events-auto bg-slate-900/95 border border-emerald-400/60 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
+              {myPlayer.initialPlacementDone ? (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-emerald-300 font-bold flex items-center gap-1.5">
+                    <Check className="w-4 h-4" /> Schieramento confermato! In attesa degli altri
+                    generali...
+                  </span>
+                  <span className="font-mono font-bold text-slate-300">
+                    {readyPlayersCount}/{game.players.length} pronti
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-bold text-emerald-300">
+                        Riserva da schierare: {myPlayer.reserveArmies} armate
+                      </span>
+                      <span className="text-slate-400 ml-2">
+                        {selectedFrom
+                          ? `· ${TERRITORY_BY_ID[selectedFrom].name} (${game.territories[selectedFrom]?.armies})`
+                          : '· Tocca i tuoi territori'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQuickTapPlace((v) => !v)}
+                        className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
+                          quickTapPlace
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        1-Tap +1: {quickTapPlace ? 'ON' : 'OFF'}
+                      </button>
+
+                      {myPlayer.reserveArmies === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onAction({ type: 'CONFIRM_INITIAL_PLACEMENT' })}
+                          className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs flex items-center gap-1 shadow-lg shadow-emerald-500/20"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Conferma Schieramento
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {selectedFrom &&
+                    game.territories[selectedFrom]?.ownerId === game.myPlayerId && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {(game.territories[selectedFrom]?.armies ?? 1) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onAction({ type: 'UNDO_INITIAL', territory: selectedFrom, count: 1 })
+                            }
+                            title="Rimuovi 1 armata da questo territorio"
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-rose-300 font-bold text-xs flex items-center gap-0.5"
+                          >
+                            <Minus className="w-3 h-3" /> 1
+                          </button>
+                        )}
+
+                        {myPlayer.reserveArmies > 0 && (
+                          <>
+                            {[1, 3, 5]
+                              .filter((n) => n <= myPlayer.reserveArmies)
+                              .map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() =>
+                                    onAction({
+                                      type: 'PLACE_INITIAL',
+                                      territory: selectedFrom,
+                                      count: n,
+                                    })
+                                  }
+                                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                                >
+                                  +{n}
+                                </button>
+                              ))}
+                            {myPlayer.reserveArmies > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAction({
+                                    type: 'PLACE_INITIAL',
+                                    territory: selectedFrom,
+                                    count: myPlayer.reserveArmies,
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold text-xs"
+                              >
+                                Tutte (+{myPlayer.reserveArmies})
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* WIDGET CONTESTUALE D'AZIONE FLOTTANTE PER IL GIOCATORE DI TURNO */}
+        {!isSimultaneousSetup && isMyTurn && !debugOpen && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(95vw,34rem)] pointer-events-none">
+            {/* 1. PIAZZAMENTO INIZIALE A TURNI (3 per giro) */}
+            {game.phase === 'INITIAL_PLACEMENT' && (
+              <div className="pointer-events-auto bg-slate-900/95 border border-amber-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-bold text-amber-300">
+                    Piazza {remainingInitialSlice}{' '}
+                    {remainingInitialSlice === 1 ? 'armata' : 'armate'} in questo giro (riserva
+                    totale: {myPlayer?.reserveArmies})
+                  </div>
+                  <div className="text-slate-400">
+                    {selectedFrom
+                      ? `Selezionato: ${TERRITORY_BY_ID[selectedFrom].name}`
+                      : 'Tocca un tuo territorio sulla mappa'}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setQuickTapPlace((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold ${
+                      quickTapPlace
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    1-Tap: {quickTapPlace ? 'ON' : 'OFF'}
+                  </button>
+                  {selectedFrom &&
+                    [1, 2, 3]
+                      .filter((n) => n <= remainingInitialSlice)
+                      .map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() =>
+                            onAction({ type: 'PLACE_INITIAL', territory: selectedFrom, count: n })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                        >
+                          +{n}
+                        </button>
+                      ))}
+                </div>
+              </div>
+            )}
+
+            {/* 2. FASE RINFORZO */}
+            {game.phase === 'REINFORCE' && (
+              <div className="pointer-events-auto bg-slate-900/95 border border-amber-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <span className="font-bold text-amber-300">
+                      Armate da piazzare: {myPlayer?.reserveArmies ?? 0}
+                    </span>
+                    <span className="text-slate-400 ml-2">
+                      {selectedFrom
+                        ? `su ${TERRITORY_BY_ID[selectedFrom].name}`
+                        : '· Tocca un tuo territorio'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {myHandHasTris && (
+                      <button
+                        type="button"
+                        onClick={() => setOpenModal('cards')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-bold animate-pulse"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" /> Scambia Tris
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setQuickTapPlace((v) => !v)}
+                      className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
+                        quickTapPlace
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                          : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      1-Tap +1: {quickTapPlace ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+
+                {selectedFrom && (myPlayer?.reserveArmies ?? 0) > 0 && game.myHand.length < 5 && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="range"
+                      min={1}
+                      max={myPlayer?.reserveArmies ?? 1}
+                      value={Math.min(sliderCount, myPlayer?.reserveArmies ?? 1)}
+                      onChange={(e) => setSliderCount(Number(e.target.value))}
+                      className="flex-1 accent-amber-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAction({
+                          type: 'PLACE_REINFORCEMENT',
+                          territory: selectedFrom,
+                          count: 1,
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs"
+                    >
+                      +1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAction({
+                          type: 'PLACE_REINFORCEMENT',
+                          territory: selectedFrom,
+                          count: Math.min(sliderCount, myPlayer?.reserveArmies ?? 1),
+                        })
+                      }
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                    >
+                      Piazza +{Math.min(sliderCount, myPlayer?.reserveArmies ?? 1)}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 3. FASE ATTACCO CON DADI ROSSI 3D CLICCABILI + SHAKE */}
+            {game.phase === 'ATTACK' && selectedFrom && !isDiceRolling && (
+              <div className="pointer-events-auto bg-slate-900/95 border border-rose-500/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur">
+                {!selectedTo ? (
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-200">
+                      Attacco da <b>{TERRITORY_BY_ID[selectedFrom].name}</b> (
+                      {game.territories[selectedFrom]?.armies} armate) →{' '}
+                      <span className="text-amber-300">tocca un territorio nemico illuminato</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFrom(null)}
+                      className="text-slate-400 hover:text-white ml-2"
+                    >
+                      Annulla
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-white flex items-center gap-1.5">
+                        <span>
+                          {TERRITORY_BY_ID[selectedFrom].name} (
+                          {game.territories[selectedFrom]?.armies})
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-rose-400" />
+                        <span>
+                          {TERRITORY_BY_ID[selectedTo].name} ({game.territories[selectedTo]?.armies})
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {shakeSupported && shakePermission === 'prompt' && (
+                          <button
+                            type="button"
+                            onClick={() => void requestShakePermission()}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-semibold text-amber-300"
+                          >
+                            <Smartphone className="w-3 h-3" /> Attiva Shake
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTo(null)}
+                          className="text-slate-400 hover:text-white"
+                        >
+                          Cambia
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {/* Scelta numero dadi (1..3) */}
+                      <div className="flex items-center gap-1">
+                        <span className="text-[11px] text-slate-400 mr-0.5">Dadi:</span>
+                        {([1, 2, 3] as const)
+                          .filter(
+                            (d) => d <= maxAttackerDice(game.territories[selectedFrom]?.armies ?? 1)
+                          )
+                          .map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => setAttackDice(d)}
+                              className={`w-7 h-7 rounded-xl font-extrabold text-xs border transition ${
+                                attackDice === d
+                                  ? 'bg-rose-500 border-rose-300 text-white'
+                                  : 'bg-slate-800 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {d}
+                            </button>
+                          ))}
+                      </div>
+
+                      {/* Area Dadi Rossi 3D: clicca/tocca direttamente sui dadi per lanciare */}
+                      <button
+                        type="button"
+                        onClick={launchSingleAttack}
+                        title="Tocca i dadi rossi (o scuoti lo smartphone) per lanciare l'attacco"
+                        className="flex-1 min-w-[10.5rem] py-1.5 px-3 rounded-xl bg-gradient-to-r from-rose-950/80 via-slate-950 to-rose-950/80 border border-rose-500/60 hover:border-rose-300 active:scale-[0.98] transition flex items-center justify-center gap-2.5 cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-1.5 group-hover:scale-105 transition-transform">
+                          {Array.from({ length: attackDice }).map((_, i) => (
+                            <Die3D
+                              key={i}
+                              role="attack"
+                              value={6 - i}
+                              state="idle"
+                              index={i}
+                              sizePx={28}
+                            />
+                          ))}
+                        </div>
+                        <span className="text-xs font-extrabold text-rose-200">
+                          Lancia!
+                        </span>
+                      </button>
+
+                      {/* Blitz */}
+                      <button
+                        type="button"
+                        disabled={targetDefenderManualChoice}
+                        title={
+                          targetDefenderManualChoice
+                            ? 'Blitz disabilitato perché il difensore sceglie manualmente i dadi'
+                            : 'Ripeti il lancio fino alla conquista o a 1 armata rimasta'
+                        }
+                        onClick={() =>
+                          onAction({
+                            type: 'ATTACK',
+                            from: selectedFrom,
+                            to: selectedTo,
+                            dice: maxAttackerDice(
+                              game.territories[selectedFrom]?.armies ?? 2
+                            ) as 1 | 2 | 3,
+                            blitz: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 font-extrabold text-xs"
+                      >
+                        <Zap className="w-3.5 h-3.5" /> Blitz
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 4. SPOSTAMENTO POST-CONQUISTA (attende che l'animazione 3D dei dadi termini!) */}
+            {game.phase === 'CONQUEST_MOVE' && game.pendingConquest && !isDiceRolling && (
+              <div className="pointer-events-auto bg-slate-900/95 border-2 border-amber-400 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2.5">
+                <div className="text-xs font-bold text-amber-300">
+                  🎉 Hai conquistato {TERRITORY_BY_ID[game.pendingConquest.to].name}! Quante armate
+                  vuoi far avanzare da {TERRITORY_BY_ID[game.pendingConquest.from].name}?
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSliderCount(game.pendingConquest!.minArmies)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                  >
+                    Min ({game.pendingConquest.minArmies})
+                  </button>
+                  <input
+                    type="range"
+                    min={game.pendingConquest.minArmies}
+                    max={game.pendingConquest.maxArmies}
+                    value={sliderCount}
+                    onChange={(e) => setSliderCount(Number(e.target.value))}
+                    className="flex-1 accent-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSliderCount(game.pendingConquest!.maxArmies)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                  >
+                    Max ({game.pendingConquest.maxArmies})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAction({
+                        type: 'MOVE_AFTER_CONQUEST',
+                        count: Math.max(
+                          game.pendingConquest!.minArmies,
+                          Math.min(game.pendingConquest!.maxArmies, sliderCount)
+                        ),
+                      })
+                    }
+                    className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                  >
+                    Avanza ({sliderCount})
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 5. SPOSTAMENTO STRATEGICO (FORTIFY) */}
+            {game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn && selectedFrom && (
+              <div className="pointer-events-auto bg-slate-900/95 border border-sky-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
+                {!selectedTo ? (
+                  <div className="flex items-center justify-between text-xs">
+                    <span>
+                      Spostamento da <b>{TERRITORY_BY_ID[selectedFrom].name}</b> →{' '}
+                      <span className="text-sky-300">
+                        tocca un tuo territorio confinante illuminato
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFrom(null)}
+                      className="text-slate-400 hover:text-white ml-2"
+                    >
+                      Annulla
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between text-xs font-bold text-white">
+                      <span>
+                        {TERRITORY_BY_ID[selectedFrom].name} → {TERRITORY_BY_ID[selectedTo].name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTo(null)}
+                        className="text-slate-400 hover:text-white font-normal"
+                      >
+                        Annulla
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSliderCount(1)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold"
+                      >
+                        Min (1)
+                      </button>
+                      <input
+                        type="range"
+                        min={1}
+                        max={Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)}
+                        value={Math.min(
+                          sliderCount,
+                          Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)
+                        )}
+                        onChange={(e) => setSliderCount(Number(e.target.value))}
+                        className="flex-1 accent-sky-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSliderCount(
+                            Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs font-bold"
+                      >
+                        Max ({Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAction({
+                            type: 'FORTIFY',
+                            from: selectedFrom,
+                            to: selectedTo,
+                            count: Math.min(
+                              sliderCount,
+                              Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)
+                            ),
+                          });
+                          setSelectedFrom(null);
+                          setSelectedTo(null);
+                        }}
+                        className="px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs"
+                      >
+                        Sposta ({sliderCount})
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* BARRA INFERIORE: OVERLAY E BOTTONI AZIONE CHIARI */}
+      <footer className="shrink-0 bg-slate-900/95 border-t border-slate-800 px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 z-20">
+        {/* Pulsanti Pannelli Overlay */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOpenModal('objective')}
+            className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5"
+          >
+            <Target className="w-4 h-4 text-amber-400" />
+            <span className="hidden sm:inline">Obiettivo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('cards')}
+            className={`px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+              myHandHasTris && isMyTurn && game.phase === 'REINFORCE'
+                ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+            }`}
+          >
+            <Layers className="w-4 h-4 text-amber-400" />
+            <span className="hidden sm:inline">Carte</span>
+            <span className="px-1.5 py-0.2 rounded-full bg-slate-950 text-[11px] font-bold">
+              {game.myHand.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('continents')}
+            className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5"
+          >
+            <Globe className="w-4 h-4 text-sky-400" />
+            <span className="hidden sm:inline">Continenti</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('log')}
+            className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5"
+          >
+            <ScrollText className="w-4 h-4 text-emerald-400" />
+            <span className="hidden sm:inline">Log</span>
+          </button>
+
+          {game.phase === 'GAME_OVER' && hideGameOverModal && (
+            <button
+              type="button"
+              onClick={() => setHideGameOverModal(false)}
+              className="px-3 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold flex items-center gap-1"
+            >
+              <Trophy className="w-4 h-4" /> Riepilogo Vittoria
+            </button>
+          )}
+        </div>
+
+        {/* Bottoni Azione Fase Turno */}
+        <div className="flex items-center gap-2">
+          {isMyTurn &&
+            game.phase === 'REINFORCE' &&
+            (myPlayer?.reserveArmies ?? 0) === 0 &&
+            game.myHand.length < 5 && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'END_REINFORCE' })}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5"
+              >
+                <Swords className="w-4 h-4" /> Passa ad Attacco
+              </button>
+            )}
+
+          {isMyTurn && game.phase === 'ATTACK' && (
+            <button
+              type="button"
+              onClick={() => onAction({ type: 'END_ATTACK' })}
+              className="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-lg shadow-sky-500/20"
+            >
+              <SkipForward className="w-4 h-4" /> Termina Attacco
+            </button>
+          )}
+
+          {isMyTurn && game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn && (
+            <button
+              type="button"
+              onClick={() => onAction({ type: 'SKIP_FORTIFY' })}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-bold text-xs flex items-center gap-1.5"
+            >
+              <SkipForward className="w-4 h-4" /> Salta Spostamento
+            </button>
+          )}
+
+          {isMyTurn && (game.phase === 'FORTIFY' || game.phase === 'ATTACK') && (
+            <button
+              type="button"
+              onClick={() => onAction({ type: 'END_TURN' })}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
+            >
+              <Flag className="w-4 h-4" /> Fine Turno
+            </button>
+          )}
+        </div>
+      </footer>
+
+      {/* OVERLAY MODALS */}
+      {openModal === 'objective' && (
+        <ObjectiveModal game={game} onClose={() => setOpenModal(null)} />
+      )}
+      {openModal === 'cards' && (
+        <CardsModal
+          game={game}
+          onTradeTris={(cardIds) => {
+            onAction({ type: 'TRADE_CARDS', cardIds });
+          }}
+          onClose={() => setOpenModal(null)}
+        />
+      )}
+      {openModal === 'continents' && (
+        <ContinentsModal game={game} onClose={() => setOpenModal(null)} />
+      )}
+      {openModal === 'log' && <LogModal game={game} onClose={() => setOpenModal(null)} />}
+
+      {game.phase === 'GAME_OVER' && !hideGameOverModal && !isDiceRolling && (
+        <GameOverModal
+          game={game}
+          isHost={isHost}
+          onBackToLobby={onBackToLobby}
+          onInspectMap={() => setHideGameOverModal(true)}
+        />
+      )}
+    </div>
+  );
+};

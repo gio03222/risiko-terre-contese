@@ -1,0 +1,23 @@
+# Dipendenze
+node_modules/
+
+# Build output e cache TypeScript/Vite
+dist/
+*/dist/
+*.tsbuildinfo
+.vite/
+
+# File temporanei estrazione PDF
+tools/pdf-extract/work/
+tools/pdf-extract/out/
+
+# Variabili d'ambiente e segreti
+.env
+.env.*
+!.env.example
+
+# Log e file di sistema
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

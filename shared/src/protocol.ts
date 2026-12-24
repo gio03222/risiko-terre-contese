@@ -1,0 +1,91 @@
+import type {
+  GameAction,
+  GameEvent,
+  GameSettings,
+  PlayerColor,
+} from './types.js';
+import type { PlayerGameView } from './view.js';
+
+export interface LobbySeat {
+  seatId: string;
+  name: string;
+  color: PlayerColor;
+  isBot: boolean;
+  isHost: boolean;
+  connected: boolean;
+  disconnectedAt?: number;
+  autoMaxDefense: boolean;
+}
+
+export interface RoomPublicState {
+  roomCode: string;
+  status: 'LOBBY' | 'IN_GAME';
+  hostSeatId: string;
+  seats: LobbySeat[];
+  settings: GameSettings;
+}
+
+export interface SessionCredentials {
+  roomCode: string;
+  seatId: string;
+  sessionToken: string;
+}
+
+export type AckResult<T = true> =
+  | { ok: true; data: T }
+  | { ok: false; error: string };
+
+export interface ClientToServerEvents {
+  'room:create': (
+    payload: { name: string },
+    ack: (res: AckResult<SessionCredentials & { room: RoomPublicState }>) => void
+  ) => void;
+  'room:join': (
+    payload: { roomCode: string; name: string },
+    ack: (res: AckResult<SessionCredentials & { room: RoomPublicState }>) => void
+  ) => void;
+  'session:resume': (
+    payload: { roomCode: string; sessionToken: string },
+    ack: (
+      res: AckResult<
+        SessionCredentials & { room: RoomPublicState; game: PlayerGameView | null }
+      >
+    ) => void
+  ) => void;
+  'room:leave': (ack?: (res: AckResult<true>) => void) => void;
+  'lobby:setColor': (
+    payload: { color: PlayerColor },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'lobby:setName': (
+    payload: { name: string },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'lobby:setAutoMaxDefense': (
+    payload: { autoMaxDefense: boolean },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'lobby:addBot': (ack: (res: AckResult<true>) => void) => void;
+  'lobby:removeSeat': (
+    payload: { seatId: string },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'lobby:updateSettings': (
+    payload: Partial<GameSettings>,
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'lobby:start': (ack: (res: AckResult<true>) => void) => void;
+  'lobby:backToLobby': (ack: (res: AckResult<true>) => void) => void;
+  'game:action': (action: GameAction, ack: (res: AckResult<true>) => void) => void;
+  'host:botTakeover': (
+    payload: { seatId: string },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+}
+
+export interface ServerToClientEvents {
+  'room:state': (room: RoomPublicState) => void;
+  'game:state': (view: PlayerGameView) => void;
+  'game:events': (events: GameEvent[]) => void;
+  'room:kicked': (reason: string) => void;
+}
