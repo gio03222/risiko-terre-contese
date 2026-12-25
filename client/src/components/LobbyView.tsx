@@ -5,6 +5,8 @@ import {
   Copy,
   Crown,
   LogOut,
+  Mic,
+  MicOff,
   Play,
   Plus,
   Shield,
@@ -21,6 +23,9 @@ import {
   type PlayerColor,
   type RoomPublicState,
 } from '@risiko/shared';
+import { useComms } from '../context/CommsContext';
+import { ChatToggleButton } from './ChatPanel';
+import { VoiceControls } from './VoiceControls';
 
 interface LobbyViewProps {
   connected: boolean;
@@ -64,6 +69,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [name, setName] = useState(savedName || '');
   const [joinCode, setJoinCode] = useState(initialJoinCode || '');
   const [copiedLink, setCopiedLink] = useState(false);
+  const { voice } = useComms();
+  const voicePeerBySeat = new Map(voice.voicePeers.map((vp) => [vp.seatId, vp]));
 
   const handleCopyInvite = async () => {
     if (!room) return;
@@ -213,13 +220,17 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onLeaveRoom}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition"
-          >
-            <LogOut className="w-3.5 h-3.5" /> Esci
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <VoiceControls variant="lobby" />
+            <ChatToggleButton variant="lobby" />
+            <button
+              type="button"
+              onClick={onLeaveRoom}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Esci
+            </button>
+          </div>
         </div>
 
         {/* Corpo scrollabile interno */}
@@ -291,18 +302,26 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               {room.seats.map((seat) => {
                 const meta = PLAYER_COLOR_META[seat.color];
                 const isMe = seat.seatId === mySeatId;
+                const isSpeaking = !seat.isBot && voice.speakingSeatIds.has(seat.seatId);
+                const voicePeer = !seat.isBot ? voicePeerBySeat.get(seat.seatId) : undefined;
                 return (
                   <div
                     key={seat.seatId}
-                    className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between ${
-                      isMe
-                        ? 'bg-slate-800/90 border-amber-400/50'
-                        : 'bg-slate-950/60 border-slate-800'
+                    className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between transition ${
+                      isSpeaking
+                        ? 'bg-slate-800/95 border-emerald-400/80 shadow-[0_0_12px_rgba(52,211,153,0.2)]'
+                        : isMe
+                          ? 'bg-slate-800/90 border-amber-400/50'
+                          : 'bg-slate-950/60 border-slate-800'
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <span
-                        className="w-4 h-4 rounded-full border-2 border-white/60 shadow"
+                        className={`w-4 h-4 rounded-full border-2 border-white/60 shadow transition ${
+                          isSpeaking
+                            ? 'ring-2 ring-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.95)] scale-110'
+                            : ''
+                        }`}
                         style={{ backgroundColor: meta.hex }}
                       />
                       <div>
@@ -319,6 +338,28 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                           {seat.isBot && (
                             <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
                               <Bot className="w-3 h-3" /> IA
+                            </span>
+                          )}
+                          {voicePeer && (
+                            <span
+                              title={
+                                voicePeer.muted
+                                  ? 'In vocale (microfono mutato)'
+                                  : 'In vocale (microfono attivo)'
+                              }
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] ${
+                                voicePeer.muted
+                                  ? 'bg-rose-500/15 text-rose-300'
+                                  : isSpeaking
+                                    ? 'bg-emerald-500/25 text-emerald-300'
+                                    : 'bg-slate-800 text-emerald-400'
+                              }`}
+                            >
+                              {voicePeer.muted ? (
+                                <MicOff className="w-3 h-3" />
+                              ) : (
+                                <Mic className="w-3 h-3" />
+                              )}
                             </span>
                           )}
                         </div>

@@ -7,6 +7,8 @@ import {
   Globe,
   Layers,
   LogOut,
+  Mic,
+  MicOff,
   Minus,
   ScrollText,
   Shield,
@@ -32,7 +34,9 @@ import {
   type RoomPublicState,
   type TerritoryId,
 } from '@risiko/shared';
+import { useComms } from '../context/CommsContext';
 import { useShakeToRoll } from '../lib/useShake';
+import { ChatToggleButton } from './ChatPanel';
 import { DebugPanel } from './DebugPanel';
 import { DefenseChoiceModal } from './DefenseChoiceModal';
 import { DiceOverlay, type CombatRollBatch } from './DiceOverlay';
@@ -45,6 +49,7 @@ import {
   LogModal,
   ObjectiveModal,
 } from './OverlayPanels';
+import { VoiceControls } from './VoiceControls';
 
 interface GameTableProps {
   room: RoomPublicState;
@@ -97,6 +102,12 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [markerOverrides, setMarkerOverrides] = useState<
     Partial<Record<TerritoryId, MarkerOverride>>
   >({});
+
+  const { voice } = useComms();
+  const voicePeerBySeat = useMemo(
+    () => new Map(voice.voicePeers.map((vp) => [vp.seatId, vp])),
+    [voice.voicePeers]
+  );
 
   const myPlayer = game.players.find((p) => p.id === game.myPlayerId);
   const activePlayer = game.players.find((p) => p.id === game.currentTurnPlayerId);
@@ -332,6 +343,8 @@ export const GameTable: React.FC<GameTableProps> = ({
               game.phase !== 'GAME_OVER';
             const isReadyInSimSetup = isSimultaneousSetup && p.initialPlacementDone;
             const isMe = p.id === game.myPlayerId;
+            const isSpeaking = !p.isBot && voice.speakingSeatIds.has(p.id);
+            const voicePeer = !p.isBot ? voicePeerBySeat.get(p.id) : undefined;
 
             return (
               <div
@@ -339,21 +352,41 @@ export const GameTable: React.FC<GameTableProps> = ({
                 className={`px-2.5 py-1 rounded-xl border text-xs flex items-center gap-1.5 shrink-0 transition ${
                   p.eliminated
                     ? 'opacity-35 line-through border-slate-800 bg-slate-950'
-                    : isCurrent
-                      ? 'bg-slate-800 border-amber-400 ring-1 ring-amber-400/60 shadow'
-                      : isReadyInSimSetup
-                        ? 'bg-emerald-950/50 border-emerald-500/50'
-                        : 'bg-slate-950/70 border-slate-800'
+                    : isSpeaking
+                      ? 'bg-slate-800 border-emerald-400 ring-1 ring-emerald-400/80 shadow-[0_0_10px_rgba(52,211,153,0.35)]'
+                      : isCurrent
+                        ? 'bg-slate-800 border-amber-400 ring-1 ring-amber-400/60 shadow'
+                        : isReadyInSimSetup
+                          ? 'bg-emerald-950/50 border-emerald-500/50'
+                          : 'bg-slate-950/70 border-slate-800'
                 }`}
               >
                 <span
-                  className="w-3 h-3 rounded-full border border-white/60 shrink-0"
+                  className={`w-3 h-3 rounded-full border border-white/60 shrink-0 transition ${
+                    isSpeaking
+                      ? 'ring-2 ring-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.95)] scale-110'
+                      : ''
+                  }`}
                   style={{ backgroundColor: meta.hex }}
                 />
                 <span className="font-bold text-white max-w-[6.5rem] truncate">
                   {p.name}
                   {isMe ? ' (Tu)' : ''}
                 </span>
+                {voicePeer &&
+                  (voicePeer.muted ? (
+                    <MicOff
+                      className="w-3 h-3 text-rose-400 shrink-0"
+                      aria-label="Microfono mutato"
+                    />
+                  ) : (
+                    <Mic
+                      className={`w-3 h-3 shrink-0 ${
+                        isSpeaking ? 'text-emerald-400' : 'text-emerald-500/80'
+                      }`}
+                      aria-label="In vocale"
+                    />
+                  ))}
                 {isReadyInSimSetup && (
                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="Pronto" />
                 )}
@@ -400,6 +433,8 @@ export const GameTable: React.FC<GameTableProps> = ({
               </>
             )}
           </div>
+
+          <VoiceControls variant="header" />
 
           {myPlayer && !myPlayer.eliminated && (
             <button
@@ -517,12 +552,12 @@ export const GameTable: React.FC<GameTableProps> = ({
         )}
 
         {/* DOCK VERTICALE SINISTRA (visibile solo su telefono in orizzontale al posto del footer) */}
-        <div className="landscape-left-dock absolute top-1/2 -translate-y-1/2 z-20 flex-col gap-1.5">
+        <div className="landscape-left-dock absolute top-1/2 -translate-y-1/2 z-20 flex-col gap-1">
           <button
             type="button"
             onClick={() => setOpenModal('objective')}
             title="Obiettivo Segreto"
-            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-amber-400 flex items-center justify-center shadow-lg backdrop-blur"
+            className="w-8 h-8 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-amber-400 flex items-center justify-center shadow-lg backdrop-blur"
           >
             <Target className="w-4 h-4" />
           </button>
@@ -531,7 +566,7 @@ export const GameTable: React.FC<GameTableProps> = ({
             type="button"
             onClick={() => setOpenModal('cards')}
             title={`Carte (${game.myHand.length})`}
-            className={`relative w-9 h-9 rounded-xl border flex items-center justify-center shadow-lg backdrop-blur ${
+            className={`relative w-8 h-8 rounded-xl border flex items-center justify-center shadow-lg backdrop-blur ${
               myHandHasTris && isMyTurn && game.phase === 'REINFORCE'
                 ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                 : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-amber-400'
@@ -547,7 +582,7 @@ export const GameTable: React.FC<GameTableProps> = ({
             type="button"
             onClick={() => setOpenModal('continents')}
             title="Bonus Continenti"
-            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-sky-400 flex items-center justify-center shadow-lg backdrop-blur"
+            className="w-8 h-8 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-sky-400 flex items-center justify-center shadow-lg backdrop-blur"
           >
             <Globe className="w-4 h-4" />
           </button>
@@ -556,17 +591,19 @@ export const GameTable: React.FC<GameTableProps> = ({
             type="button"
             onClick={() => setOpenModal('log')}
             title="Registro Azioni"
-            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-emerald-400 flex items-center justify-center shadow-lg backdrop-blur"
+            className="w-8 h-8 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-emerald-400 flex items-center justify-center shadow-lg backdrop-blur"
           >
             <ScrollText className="w-4 h-4" />
           </button>
+
+          <ChatToggleButton variant="dock" />
 
           {game.phase === 'GAME_OVER' && hideGameOverModal && (
             <button
               type="button"
               onClick={() => setHideGameOverModal(false)}
               title="Riepilogo Vittoria"
-              className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg"
+              className="w-8 h-8 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg"
             >
               <Trophy className="w-4 h-4" />
             </button>
@@ -1181,6 +1218,8 @@ export const GameTable: React.FC<GameTableProps> = ({
             <ScrollText className="w-4 h-4 text-emerald-400" />
             <span className="hidden sm:inline">Log</span>
           </button>
+
+          <ChatToggleButton variant="footer" />
 
           {game.phase === 'GAME_OVER' && hideGameOverModal && (
             <button

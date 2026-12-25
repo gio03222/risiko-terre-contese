@@ -7,6 +7,7 @@ import express from 'express';
 import { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@risiko/shared';
 import { RoomManager } from './roomManager.js';
+import { resolveIceServers } from './comms.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -39,6 +40,10 @@ app.get('/api/health', (_req, res) => {
     activeRooms: roomManager.roomCount,
     timestamp: Date.now(),
   });
+});
+
+app.get('/api/ice-servers', (_req, res) => {
+  res.json(resolveIceServers(process.env.ICE_SERVERS_JSON));
 });
 
 // Serve il build statico di Vite (client/dist) per deploy unico su Render

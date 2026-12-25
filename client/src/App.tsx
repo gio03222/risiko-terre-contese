@@ -9,11 +9,15 @@ import type {
   RoomPublicState,
   TerritoryId,
 } from '@risiko/shared';
+import { ChatPanel } from './components/ChatPanel';
 import { DebugPanel } from './components/DebugPanel';
 import type { CombatRollBatch } from './components/DiceOverlay';
 import { GameTable } from './components/GameTable';
 import { LobbyView } from './components/LobbyView';
 import { MapBoard, type MarkerOverride } from './components/MapBoard';
+import { CommsProvider, type CommsParticipant } from './context/CommsContext';
+import type { ChatSocketLike } from './hooks/useRoomChat';
+import type { VoiceSocketLike } from './hooks/useVoiceChat';
 import {
   clearSavedSession,
   loadSavedPlayerName,
@@ -43,6 +47,20 @@ export const App: React.FC = () => {
   const [debugOverrides, setDebugOverrides] = useState<
     Partial<Record<TerritoryId, MarkerOverride>>
   >({});
+
+  const commsParticipants = useMemo<CommsParticipant[]>(
+    () =>
+      room
+        ? room.seats.map((s) => ({
+            seatId: s.seatId,
+            name: s.name,
+            color: s.color,
+            isBot: s.isBot,
+            connected: s.connected,
+          }))
+        : [],
+    [room]
+  );
 
   const showTransientError = (msg: string) => {
     setErrorMsg(msg);
@@ -275,78 +293,84 @@ export const App: React.FC = () => {
     );
   }
 
-  if (room && room.status === 'IN_GAME' && game) {
-    return (
-      <GameTable
-        room={room}
-        game={game}
-        combatBatch={combatBatch}
-        onConsumeCombatBatch={handleConsumeCombatBatch}
-        debugEnabledInUrl={urlDebug}
-        errorToast={errorMsg}
-        onAction={handleAction}
-        onBotTakeover={(seatId) => {
-          socket.emit('host:botTakeover', { seatId }, (res) => {
-            if (!res.ok) showTransientError(res.error);
-          });
-        }}
-        onBackToLobby={() => {
-          socket.emit('lobby:backToLobby', (res) => {
-            if (!res.ok) showTransientError(res.error);
-          });
-        }}
-        onLeaveRoom={handleLeaveRoom}
-      />
-    );
-  }
-
   return (
-    <LobbyView
-      connected={connected}
-      room={room}
+    <CommsProvider
+      socket={socket as unknown as ChatSocketLike & VoiceSocketLike}
+      roomCode={room?.roomCode ?? null}
       mySeatId={mySeatId}
-      initialJoinCode={urlRoomCode}
-      savedName={loadSavedPlayerName()}
-      errorMsg={errorMsg}
-      onCreateRoom={handleCreateRoom}
-      onJoinRoom={handleJoinRoom}
-      onLeaveRoom={handleLeaveRoom}
-      onSetColor={(color: PlayerColor) => {
-        socket.emit('lobby:setColor', { color }, (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onSetAutoMaxDefense={(autoMaxDefense: boolean) => {
-        socket.emit('lobby:setAutoMaxDefense', { autoMaxDefense }, (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onAddBot={() => {
-        socket.emit('lobby:addBot', (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onRemoveSeat={(seatId: string) => {
-        socket.emit('lobby:removeSeat', { seatId }, (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onToggleMinThree={(minThreeReinforcement: boolean) => {
-        socket.emit('lobby:updateSettings', { minThreeReinforcement }, (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onSetInitialPlacementMode={(initialPlacementMode: InitialPlacementMode) => {
-        socket.emit('lobby:updateSettings', { initialPlacementMode }, (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onStartGame={() => {
-        socket.emit('lobby:start', (res) => {
-          if (!res.ok) showTransientError(res.error);
-        });
-      }}
-      onOpenStandaloneDebug={() => setStandaloneDebug(true)}
-    />
+      participants={commsParticipants}
+    >
+      {room && room.status === 'IN_GAME' && game ? (
+        <GameTable
+          room={room}
+          game={game}
+          combatBatch={combatBatch}
+          onConsumeCombatBatch={handleConsumeCombatBatch}
+          debugEnabledInUrl={urlDebug}
+          errorToast={errorMsg}
+          onAction={handleAction}
+          onBotTakeover={(seatId) => {
+            socket.emit('host:botTakeover', { seatId }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onBackToLobby={() => {
+            socket.emit('lobby:backToLobby', (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onLeaveRoom={handleLeaveRoom}
+        />
+      ) : (
+        <LobbyView
+          connected={connected}
+          room={room}
+          mySeatId={mySeatId}
+          initialJoinCode={urlRoomCode}
+          savedName={loadSavedPlayerName()}
+          errorMsg={errorMsg}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onLeaveRoom={handleLeaveRoom}
+          onSetColor={(color: PlayerColor) => {
+            socket.emit('lobby:setColor', { color }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onSetAutoMaxDefense={(autoMaxDefense: boolean) => {
+            socket.emit('lobby:setAutoMaxDefense', { autoMaxDefense }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onAddBot={() => {
+            socket.emit('lobby:addBot', (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onRemoveSeat={(seatId: string) => {
+            socket.emit('lobby:removeSeat', { seatId }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onToggleMinThree={(minThreeReinforcement: boolean) => {
+            socket.emit('lobby:updateSettings', { minThreeReinforcement }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onSetInitialPlacementMode={(initialPlacementMode: InitialPlacementMode) => {
+            socket.emit('lobby:updateSettings', { initialPlacementMode }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onStartGame={() => {
+            socket.emit('lobby:start', (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onOpenStandaloneDebug={() => setStandaloneDebug(true)}
+        />
+      )}
+      <ChatPanel />
+    </CommsProvider>
   );
 };

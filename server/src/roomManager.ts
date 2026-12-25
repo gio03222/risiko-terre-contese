@@ -21,6 +21,7 @@ import {
   type ServerToClientEvents,
   type SessionCredentials,
 } from '@risiko/shared';
+import { CommsManager } from './comms.js';
 
 type TypedServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
@@ -67,8 +68,37 @@ function normalizeRoomCode(raw: string): string {
 export class RoomManager {
   private rooms = new Map<string, RoomInstance>();
   private socketBinding = new Map<string, { roomCode: string; seatId: string }>();
+  public readonly comms: CommsManager;
 
-  constructor(private io: TypedServer) {}
+  constructor(private io: TypedServer) {
+    this.comms = new CommsManager({
+      io: this.io as unknown as Server,
+      resolveSession: (socketId) => {
+        const binding = this.socketBinding.get(socketId);
+        if (!binding) return null;
+        const room = this.rooms.get(binding.roomCode);
+        if (!room) return null;
+        const seat = room.seats.find((s) => s.seatId === binding.seatId);
+        if (!seat) return null;
+        return {
+          roomCode: room.roomCode,
+          seatId: seat.seatId,
+          name: seat.name,
+          color: seat.color,
+          isBot: seat.isBot,
+        };
+      },
+      findSocketIdsForSeat: (roomCode, seatId) => {
+        const out: string[] = [];
+        for (const [sockId, b] of this.socketBinding.entries()) {
+          if (b.roomCode === roomCode && b.seatId === seatId) {
+            out.push(sockId);
+          }
+        }
+        return out;
+      },
+    });
+  }
 
   public get roomCount(): number {
     return this.rooms.size;
@@ -168,6 +198,7 @@ export class RoomManager {
     if (!room.cleanupTimer) {
       room.cleanupTimer = setTimeout(() => {
         this.clearGameTimers(room);
+        this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
       }, ROOM_IDLE_CLEANUP_MS);
     }
@@ -320,12 +351,15 @@ export class RoomManager {
     );
     if (stillBound) return;
 
+    this.comms.handleParticipantLeft(room.roomCode, seat.seatId, socket.id);
+
     if (explicitLeave && room.status === 'LOBBY') {
       room.seats = room.seats.filter((s) => s.seatId !== seat.seatId);
       const remainingHumans = room.seats.filter((s) => !s.isBot);
       if (remainingHumans.length === 0) {
         this.clearGameTimers(room);
         if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+        this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
         return;
       }
@@ -363,6 +397,8 @@ export class RoomManager {
   }
 
   public registerSocket(socket: TypedSocket): void {
+    this.comms.registerSocket(socket as unknown as Socket);
+
     socket.on('room:create', ({ name }, ack) => {
       const roomCode = this.generateRoomCode();
       const seatId = 'seat_1';
@@ -396,6 +432,7 @@ export class RoomManager {
 
       this.rooms.set(roomCode, room);
       this.bindSocketToSeat(socket, room, hostSeat);
+      this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
 
       const creds: SessionCredentials = { roomCode, seatId, sessionToken };
       ack({
@@ -444,6 +481,7 @@ export class RoomManager {
 
       room.seats.push(newSeat);
       this.bindSocketToSeat(socket, room, newSeat);
+      this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
       this.broadcastRoomState(room);
 
       ack({
@@ -471,6 +509,7 @@ export class RoomManager {
       }
 
       this.bindSocketToSeat(socket, room, seat);
+      this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
       this.broadcastRoomState(room);
       if (room.game) {
         this.broadcastGameStateAndEvents(room);
@@ -604,6 +643,7 @@ export class RoomManager {
       }
 
       room.seats = room.seats.filter((s) => s.seatId !== seatId);
+      this.comms.handleParticipantLeft(room.roomCode, seatId);
 
       // Notifica eventuale socket umano rimosso
       for (const [sockId, b] of this.socketBinding.entries()) {
@@ -719,6 +759,7 @@ export class RoomManager {
       targetSeat.connected = true;
       targetSeat.sessionToken = '';
       targetSeat.name = `${targetSeat.name} (Bot)`;
+      this.comms.handleParticipantLeft(room.roomCode, seatId);
       if (room.game?.players[seatId]) {
         room.game.players[seatId].isBot = true;
         room.game.players[seatId].connected = true;
