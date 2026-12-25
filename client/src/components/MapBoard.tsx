@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   TransformComponent,
   TransformWrapper,
@@ -53,11 +53,62 @@ export const MapBoard: React.FC<MapBoardProps> = ({
   markerOverrides,
   onDebugMarkerMove,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const transformRef = useRef<ReactZoomPanPinchRef | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
   const [draggingDebugId, setDraggingDebugId] = useState<TerritoryId | null>(null);
   const [useAtlasColors, setUseAtlasColors] = useState(false);
+  const [minScale, setMinScale] = useState(0.2);
+
+  const fitMapToContainer = useCallback((animationTime = 0) => {
+    const container = containerRef.current;
+    const api = transformRef.current;
+    if (!container || !api) return;
+
+    const { width: cw, height: ch } = container.getBoundingClientRect();
+    if (cw <= 0 || ch <= 0) return;
+
+    const scaleX = cw / MAP_VIEWBOX.width;
+    const scaleY = ch / MAP_VIEWBOX.height;
+    const fitScale = Math.min(scaleX, scaleY);
+
+    setMinScale(Math.max(0.12, fitScale * 0.85));
+
+    const x = (cw - MAP_VIEWBOX.width * fitScale) / 2;
+    const y = (ch - MAP_VIEWBOX.height * fitScale) / 2;
+    api.setTransform(x, y, fitScale, animationTime, 'easeOut');
+  }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFit = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        fitMapToContainer(150);
+      }, 200);
+    };
+
+    const observer = new ResizeObserver(scheduleFit);
+    observer.observe(container);
+
+    window.addEventListener('resize', scheduleFit);
+    window.addEventListener('orientationchange', scheduleFit);
+
+    // Fit iniziale appena montato
+    const initTimer = setTimeout(() => fitMapToContainer(0), 50);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      clearTimeout(initTimer);
+      observer.disconnect();
+      window.removeEventListener('resize', scheduleFit);
+      window.removeEventListener('orientationchange', scheduleFit);
+    };
+  }, [fitMapToContainer]);
 
   const markerCoords = useMemo(() => {
     const map = {} as Record<TerritoryId, { x: number; y: number }>;
@@ -115,47 +166,47 @@ export const MapBoard: React.FC<MapBoardProps> = ({
   };
 
   return (
-    <div className="relative w-full h-full bg-[#244952] overflow-hidden select-none">
+    <div
+      ref={containerRef}
+      className="relative flex-1 min-h-0 w-full h-full bg-[#3b6e78] overflow-hidden select-none"
+    >
       <TransformWrapper
         ref={transformRef}
         initialScale={1}
-        minScale={0.75}
-        maxScale={5}
-        centerOnInit
+        minScale={minScale}
+        maxScale={Math.max(3.5, minScale * 8)}
+        limitToBounds={false}
+        centerZoomedOut={false}
+        onInit={() => fitMapToContainer(0)}
         wheel={{ step: 0.12 }}
         panning={{ disabled: Boolean(draggingDebugId), velocityDisabled: false }}
         doubleClick={{ disabled: true }}
       >
         <TransformComponent
-          wrapperStyle={{ width: '100%', height: '100%' }}
+          wrapperStyle={{ width: '100%', height: '100%', minHeight: 0, flex: 1 }}
           contentStyle={{
-            width: '100%',
-            height: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            width: `${MAP_VIEWBOX.width}px`,
+            height: `${MAP_VIEWBOX.height}px`,
           }}
         >
           <svg
             ref={svgRef}
+            width={MAP_VIEWBOX.width}
+            height={MAP_VIEWBOX.height}
             viewBox={MAP_VIEWBOX.string}
-            className="w-full h-full max-w-none"
+            className="block max-w-none"
             onPointerMove={handleSvgPointerMove}
             onPointerUp={handleSvgPointerUp}
             onPointerLeave={handleSvgPointerUp}
           >
             <defs>
-              <radialGradient id="oceanGrad" cx="50%" cy="45%" r="65%">
-                <stop offset="0%" stopColor="#3f7682" />
-                <stop offset="100%" stopColor="#284f58" />
-              </radialGradient>
               <filter id="badgeShadow" x="-30%" y="-30%" width="160%" height="160%">
                 <feDropShadow dx="0" dy="2" stdDeviation="2.2" floodColor="#000000" floodOpacity="0.55" />
               </filter>
             </defs>
 
-            {/* Oceano + Griglia Atlante come su Planisfero.pdf */}
-            <rect width={MAP_VIEWBOX.width} height={MAP_VIEWBOX.height} fill="url(#oceanGrad)" />
+            {/* Mare trasparente: si fonde senza stacchi con il background #3b6e78 (Planisfero.pdf) */}
+            <rect width={MAP_VIEWBOX.width} height={MAP_VIEWBOX.height} fill="transparent" />
             <g stroke="#ffffff" strokeOpacity="0.14" strokeWidth="1">
               {GRID_X.map((x) => (
                 <line key={`gx-${x}`} x1={x} y1={0} x2={x} y2={MAP_VIEWBOX.height} />
@@ -428,7 +479,7 @@ export const MapBoard: React.FC<MapBoardProps> = ({
         </TransformComponent>
 
         {/* Controlli flottanti Zoom / Centra Mappa / Colori */}
-        <div className="absolute right-3 top-3 z-20 flex flex-col gap-1.5">
+        <div className="safe-right-dock landscape-right-dock absolute top-3 z-20 flex flex-col gap-1.5">
           <button
             type="button"
             onClick={() => transformRef.current?.zoomIn(0.35)}
@@ -447,7 +498,7 @@ export const MapBoard: React.FC<MapBoardProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => transformRef.current?.resetTransform()}
+            onClick={() => fitMapToContainer(220)}
             title="Centra mappa"
             className="w-9 h-9 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-slate-700/80 text-amber-300 flex items-center justify-center shadow-lg backdrop-blur"
           >

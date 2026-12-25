@@ -316,11 +316,11 @@ export const GameTable: React.FC<GameTableProps> = ({
   );
 
   return (
-    <div className="w-full h-full flex flex-col bg-slate-950 overflow-hidden">
-      {/* BARRA SUPERIORE COMPATTA */}
-      <header className="shrink-0 bg-slate-900/95 border-b border-slate-800 px-2.5 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-20">
-        {/* Lista pill giocatori in ordine di turno */}
-        <div className="flex items-center gap-1.5 overflow-x-auto thin-scroll max-w-full py-0.5">
+    <div className="w-full h-full flex flex-col bg-[#3b6e78] overflow-hidden">
+      {/* BARRA SUPERIORE COMPATTA (1 riga fissa su telefono in orizzontale, safe-area interna) */}
+      <header className="safe-header landscape-header shrink-0 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 z-20">
+        {/* Lista pill giocatori in ordine di turno (scroll orizzontale nascosto se > 3) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
           <span className="hidden md:inline-block font-mono text-xs font-bold text-amber-400 mr-1">
             {room.roomCode}
           </span>
@@ -380,7 +380,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         </div>
 
         {/* Stato fase + Toggle personale autoMaxDefense + Debug/Esci */}
-        <div className="flex items-center gap-1.5 ml-auto">
+        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
           <div className="px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5">
             {isSimultaneousSetup ? (
               <>
@@ -451,7 +451,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       </header>
 
       {/* AREA MAPPA CENTRALE A TUTTO SCHERMO */}
-      <main className="relative flex-1 min-h-0">
+      <main className="relative flex-1 min-h-0 flex flex-col bg-[#3b6e78]">
         <MapBoard
           territories={game.territories}
           playerColorById={playerColorById}
@@ -516,10 +516,114 @@ export const GameTable: React.FC<GameTableProps> = ({
           />
         )}
 
+        {/* DOCK VERTICALE SINISTRA (visibile solo su telefono in orizzontale al posto del footer) */}
+        <div className="landscape-left-dock absolute top-1/2 -translate-y-1/2 z-20 flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOpenModal('objective')}
+            title="Obiettivo Segreto"
+            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-amber-400 flex items-center justify-center shadow-lg backdrop-blur"
+          >
+            <Target className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('cards')}
+            title={`Carte (${game.myHand.length})`}
+            className={`relative w-9 h-9 rounded-xl border flex items-center justify-center shadow-lg backdrop-blur ${
+              myHandHasTris && isMyTurn && game.phase === 'REINFORCE'
+                ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-amber-400'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
+              {game.myHand.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('continents')}
+            title="Bonus Continenti"
+            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-sky-400 flex items-center justify-center shadow-lg backdrop-blur"
+          >
+            <Globe className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('log')}
+            title="Registro Azioni"
+            className="w-9 h-9 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-emerald-400 flex items-center justify-center shadow-lg backdrop-blur"
+          >
+            <ScrollText className="w-4 h-4" />
+          </button>
+
+          {game.phase === 'GAME_OVER' && hideGameOverModal && (
+            <button
+              type="button"
+              onClick={() => setHideGameOverModal(false)}
+              title="Riepilogo Vittoria"
+              className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shadow-lg"
+            >
+              <Trophy className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* BOTTONI FASE COMPATTI IN BASSO A DESTRA (visibili solo su telefono in orizzontale) */}
+        {isMyTurn && (
+          <div className="landscape-phase-actions absolute z-20 items-center gap-1.5">
+            {game.phase === 'REINFORCE' &&
+              (myPlayer?.reserveArmies ?? 0) === 0 &&
+              game.myHand.length < 5 && (
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'END_REINFORCE' })}
+                  className="px-2.5 py-1.5 rounded-full bg-amber-500 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shadow-lg"
+                >
+                  <Swords className="w-3.5 h-3.5" /> Attacca
+                </button>
+              )}
+
+            {game.phase === 'ATTACK' && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'END_ATTACK' })}
+                className="px-2.5 py-1.5 rounded-full bg-sky-500 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shadow-lg"
+              >
+                <SkipForward className="w-3.5 h-3.5" /> Fine Attacco
+              </button>
+            )}
+
+            {game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'SKIP_FORTIFY' })}
+                className="px-2.5 py-1.5 rounded-full bg-slate-900/90 border border-slate-600 text-slate-100 font-bold text-[11px] flex items-center gap-1 shadow-lg"
+              >
+                <SkipForward className="w-3.5 h-3.5" /> Salta
+              </button>
+            )}
+
+            {(game.phase === 'FORTIFY' || game.phase === 'ATTACK') && (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'END_TURN' })}
+                className="px-2.5 py-1.5 rounded-full bg-amber-500 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shadow-lg"
+              >
+                <Flag className="w-3.5 h-3.5" /> Fine
+              </button>
+            )}
+          </div>
+        )}
+
         {/* WIDGET PIAZZAMENTO INIZIALE SIMULTANEO (attivo per tutti i giocatori contemporaneamente) */}
         {isSimultaneousSetup && canActInInitialSetup && !debugOpen && myPlayer && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(95vw,36rem)] pointer-events-none">
-            <div className="pointer-events-auto bg-slate-900/95 border border-emerald-400/60 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
+          <div className="landscape-banner-wrap safe-bottom-float absolute left-1/2 -translate-x-1/2 z-20 w-[min(95vw,36rem)] pointer-events-none">
+            <div className="landscape-banner-pill pointer-events-auto bg-slate-900/95 border border-emerald-400/60 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
               {myPlayer.initialPlacementDone ? (
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-emerald-300 font-bold flex items-center gap-1.5">
@@ -632,17 +736,19 @@ export const GameTable: React.FC<GameTableProps> = ({
 
         {/* WIDGET CONTESTUALE D'AZIONE FLOTTANTE PER IL GIOCATORE DI TURNO */}
         {!isSimultaneousSetup && isMyTurn && !debugOpen && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(95vw,34rem)] pointer-events-none">
+          <div className="landscape-banner-wrap safe-bottom-float absolute left-1/2 -translate-x-1/2 z-20 w-[min(95vw,34rem)] pointer-events-none">
             {/* 1. PIAZZAMENTO INIZIALE A TURNI (3 per giro) */}
             {game.phase === 'INITIAL_PLACEMENT' && (
-              <div className="pointer-events-auto bg-slate-900/95 border border-amber-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs">
+              <div className="landscape-banner-pill pointer-events-auto bg-slate-900/95 border border-amber-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs whitespace-nowrap">
                   <div className="font-bold text-amber-300">
                     Piazza {remainingInitialSlice}{' '}
-                    {remainingInitialSlice === 1 ? 'armata' : 'armate'} in questo giro (riserva
-                    totale: {myPlayer?.reserveArmies})
+                    {remainingInitialSlice === 1 ? 'armata' : 'armate'}{' '}
+                    <span className="text-slate-300 font-normal">
+                      (riserva: {myPlayer?.reserveArmies})
+                    </span>
                   </div>
-                  <div className="text-slate-400">
+                  <div className="landscape-banner-sub text-slate-400">
                     {selectedFrom
                       ? `Selezionato: ${TERRITORY_BY_ID[selectedFrom].name}`
                       : 'Tocca un tuo territorio sulla mappa'}
@@ -1029,8 +1135,8 @@ export const GameTable: React.FC<GameTableProps> = ({
         )}
       </main>
 
-      {/* BARRA INFERIORE: OVERLAY E BOTTONI AZIONE CHIARI */}
-      <footer className="shrink-0 bg-slate-900/95 border-t border-slate-800 px-2.5 sm:px-4 py-2 flex items-center justify-between gap-2 z-20">
+      {/* BARRA INFERIORE: OVERLAY E BOTTONI AZIONE CHIARI (nascosta in landscape telefono: spostata su dock laterale) */}
+      <footer className="safe-footer landscape-footer shrink-0 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-2 z-20">
         {/* Pulsanti Pannelli Overlay */}
         <div className="flex items-center gap-1.5">
           <button
