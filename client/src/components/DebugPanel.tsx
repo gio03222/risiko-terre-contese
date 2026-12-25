@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, RotateCcw, Wrench, X } from 'lucide-react';
 import { ADJACENCY, BORDER_EDGES, TERRITORIES, type TerritoryId } from '@risiko/shared';
 import type { MarkerOverride } from './MapBoard';
@@ -23,6 +23,15 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const landCount = BORDER_EDGES.filter((e) => e.kind === 'land').length;
   const seaCount = BORDER_EDGES.filter((e) => e.kind === 'sea').length;
 
@@ -45,8 +54,8 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({
   };
 
   return (
-    <div className="absolute left-3 top-14 bottom-16 z-30 w-80 max-w-[calc(100vw-3.5rem)] bg-slate-900/95 border border-slate-700 rounded-2xl shadow-2xl backdrop-blur flex flex-col overflow-hidden">
-      <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+    <div className="absolute left-3 top-2 bottom-2 z-30 w-80 max-w-[calc(100vw-3.5rem)] max-h-[calc(100%-1rem)] bg-slate-900/95 border border-slate-700 rounded-2xl shadow-2xl backdrop-blur flex flex-col overflow-hidden">
+      <div className="modal-header px-3.5 py-2 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
         <div className="flex items-center gap-2">
           <Wrench className="w-4 h-4 text-amber-400" />
           <span className="font-bold text-sm text-slate-100">Debug Mappa (?debug=1)</span>
@@ -55,7 +64,8 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
+            aria-label="Chiudi pannello debug"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
             <X className="w-4 h-4" />
           </button>
@@ -106,7 +116,7 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto thin-scroll divide-y divide-slate-800/70">
+      <div className="modal-body thin-scroll divide-y divide-slate-800/70">
         {filtered.map((t) => {
           const ov = overrides[t.id];
           const x = ov?.x ?? t.markerX;

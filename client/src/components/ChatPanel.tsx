@@ -155,6 +155,19 @@ export const ChatPanel: React.FC = () => {
     };
   }, [chat.isChatOpen]);
 
+  // Chiudi anche con tasto Escape
+  useEffect(() => {
+    if (!chat.isChatOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        chat.closeChat();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chat.isChatOpen, chat.closeChat]);
+
   // Auto-scroll all'ultimo messaggio
   useEffect(() => {
     if (!chat.isChatOpen) return;
@@ -176,19 +189,14 @@ export const ChatPanel: React.FC = () => {
     }
   };
 
-  // Calcolo posizionamento sopra eventuale tastiera virtuale
-  const drawerStyle: React.CSSProperties = vpBox
+  // Adatta il backdrop alla visualViewport quando si apre la tastiera virtuale su smartphone
+  const backdropStyle: React.CSSProperties | undefined = vpBox
     ? {
-        top: `${Math.max(8, vpBox.top + 8)}px`,
-        maxHeight: `${Math.max(180, Math.min(460, vpBox.height - 16))}px`,
-        height: `${Math.max(180, Math.min(430, vpBox.height - 16))}px`,
-        right: 'max(0.5rem, var(--safe-right, env(safe-area-inset-right, 0px)))',
+        top: `${vpBox.top}px`,
+        height: `${vpBox.height}px`,
+        bottom: 'auto',
       }
-    : {
-        bottom: 'max(3.75rem, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 3.25rem))',
-        right: 'max(0.5rem, var(--safe-right, env(safe-area-inset-right, 0px)))',
-        height: 'min(26rem, calc(100% - 4.75rem))',
-      };
+    : undefined;
 
   return (
     <>
@@ -228,37 +236,43 @@ export const ChatPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Drawer / Overlay compatto della Chat */}
+      {/* Drawer / Overlay compatto della Chat con chiusura sicura su backdrop, X (>=36x36) ed Escape */}
       {chat.isChatOpen && (
-        <aside
-          style={drawerStyle}
-          aria-label="Chat della stanza"
-          className="fixed z-40 w-[min(92vw,22rem)] bg-slate-900/95 border border-slate-700/90 rounded-2xl shadow-2xl backdrop-blur flex flex-col overflow-hidden"
+        <div
+          style={backdropStyle}
+          onClick={chat.closeChat}
+          className="modal-backdrop z-50 bg-slate-950/55 backdrop-blur-[2px] sm:justify-end"
         >
-          {/* Intestazione compatta */}
-          <div className="shrink-0 px-3.5 py-2.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-sky-400" />
-              <span className="text-xs font-extrabold uppercase tracking-wider text-white">
-                Chat Stanza
-              </span>
-              <span className="text-[11px] font-mono text-slate-400">({roomCode})</span>
-            </div>
-            <button
-              type="button"
-              onClick={chat.closeChat}
-              aria-label="Chiudi chat"
-              className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Elenco messaggi (plain text puro React, zero HTML raw) */}
-          <div
-            className="flex-1 min-h-0 overflow-y-auto thin-scroll px-3 py-2.5 space-y-2"
-            style={{ WebkitOverflowScrolling: 'touch' }}
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chat della stanza"
+            className="modal-card w-[min(94vw,22rem)] h-[min(26rem,100%)] bg-slate-900/98 border border-slate-700/90 rounded-2xl shadow-2xl backdrop-blur"
           >
+            {/* Intestazione compatta */}
+            <div className="modal-header px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="text-xs font-extrabold uppercase tracking-wider text-white truncate">
+                  Chat Stanza
+                </span>
+                <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
+                  ({roomCode})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={chat.closeChat}
+                aria-label="Chiudi chat"
+                className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Elenco messaggi (plain text puro React, zero HTML raw) */}
+            <div className="modal-body thin-scroll px-3 py-2.5 space-y-2">
             {chat.messages.length === 0 ? (
               <div className="h-full flex items-center justify-center text-center px-4">
                 <p className="text-xs text-slate-500">
@@ -340,7 +354,8 @@ export const ChatPanel: React.FC = () => {
               <Send className="w-4 h-4" />
             </button>
           </form>
-        </aside>
+          </aside>
+        </div>
       )}
     </>
   );

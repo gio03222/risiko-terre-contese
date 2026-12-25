@@ -332,7 +332,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       <header className="safe-header landscape-header shrink-0 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 z-20">
         {/* Lista pill giocatori in ordine di turno (scroll orizzontale nascosto se > 3) */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
-          <span className="hidden md:inline-block font-mono text-xs font-bold text-amber-400 mr-1">
+          <span className="hidden md:inline-block whitespace-nowrap shrink-0 font-mono text-xs font-bold text-amber-400 mr-1">
             {room.roomCode}
           </span>
           {game.players.map((p) => {

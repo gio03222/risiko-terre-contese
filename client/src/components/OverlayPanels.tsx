@@ -24,6 +24,20 @@ import {
 } from '@risiko/shared';
 import { CardSymbolIcon, TerritorySilhouette } from './Icons';
 
+/** Hook comune per chiudere qualsiasi modale informativo con il tasto Escape */
+function useEscapeToClose(onClose: () => void) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+}
+
 /* ---------------- 1. PANNELLO OBIETTIVO SEGRETO ---------------- */
 export const ObjectiveModal: React.FC<{
   game: PlayerGameView;
@@ -33,6 +47,8 @@ export const ObjectiveModal: React.FC<{
   const [pinned, setPinned] = useState(false);
   const activePointerIdRef = useRef<number | null>(null);
   const visible = holding || pinned;
+
+  useEscapeToClose(onClose);
 
   // Sicurezza extra: se la finestra perde il focus mentre si tiene premuto, rilascia la visualizzazione
   useEffect(() => {
@@ -95,52 +111,69 @@ export const ObjectiveModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl p-5 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <Target className="w-5 h-5 text-amber-400" /> Il tuo Obiettivo Segreto
+    <div
+      onClick={onClose}
+      className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Il tuo Obiettivo Segreto"
+        className="modal-card w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
+      >
+        {/* Intestazione sempre visibile */}
+        <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base truncate">
+            <Target className="w-5 h-5 text-amber-400 shrink-0" />
+            <span className="truncate">Il tuo Obiettivo Segreto</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white"
+            aria-label="Chiudi obiettivo segreto"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Altezza fissa h-44 per evitare qualsiasi layout shift durante il press-and-hold */}
-        <div
-          onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
-          onPointerLeave={handlePointerLeave}
-          onLostPointerCapture={handleLostCapture}
-          onContextMenu={(e) => e.preventDefault()}
-          className="no-callout p-5 rounded-2xl bg-slate-950 border border-slate-800 h-44 flex flex-col items-center justify-center text-center cursor-pointer overflow-y-auto thin-scroll"
-        >
-          {visible ? (
-            <div className="pointer-events-none">
-              <p className="text-sm font-semibold text-slate-100 leading-relaxed">
-                {game.myObjective?.description ?? 'Nessun obiettivo assegnato (spettatore).'}
-              </p>
-              {game.myObjectiveIsFallback24 && (
-                <div className="mt-3 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold">
-                  ⚠️ Fallback attivo: il tuo obiettivo attuale è conquistare 24 territori!
+        {/* Corpo scrollabile */}
+        <div className="modal-body modal-body-pad p-5">
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerUp={handlePointerEnd}
+            onPointerCancel={handlePointerEnd}
+            onPointerLeave={handlePointerLeave}
+            onLostPointerCapture={handleLostCapture}
+            onContextMenu={(e) => e.preventDefault()}
+            className="objective-hold-box no-callout p-5 rounded-2xl bg-slate-950 border border-slate-800 h-44 flex flex-col items-center justify-center text-center cursor-pointer overflow-y-auto thin-scroll"
+          >
+            {visible ? (
+              <div className="pointer-events-none">
+                <p className="text-xs sm:text-sm font-semibold text-slate-100 leading-relaxed">
+                  {game.myObjective?.description ?? 'Nessun obiettivo assegnato (spettatore).'}
+                </p>
+                {game.myObjectiveIsFallback24 && (
+                  <div className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold">
+                    ⚠️ Fallback attivo: il tuo obiettivo attuale è conquistare 24 territori!
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 space-y-1 pointer-events-none">
+                <EyeOff className="w-6 h-6 mx-auto text-slate-500 mb-0.5" />
+                <div className="font-semibold text-slate-300">
+                  Obiettivo protetto da sguardi vicini
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="text-xs text-slate-400 space-y-1 pointer-events-none">
-              <EyeOff className="w-7 h-7 mx-auto text-slate-500 mb-1" />
-              <div className="font-semibold text-slate-300">Obiettivo protetto da sguardi vicini</div>
-              <div>Tieni premuto qui o sul pulsante sotto per leggerlo</div>
-            </div>
-          )}
+                <div>Tieni premuto qui o sul pulsante sotto per leggerlo</div>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="mt-4 flex gap-2">
+        {/* Footer pulsanti sempre visibile */}
+        <div className="modal-footer px-5 py-3 bg-slate-950/70 border-t border-slate-800 flex gap-2">
           <div
             role="button"
             tabIndex={0}
@@ -151,7 +184,7 @@ export const ObjectiveModal: React.FC<{
             onLostPointerCapture={handleLostCapture}
             onContextMenu={(e) => e.preventDefault()}
             onClick={(e) => e.preventDefault()}
-            className={`no-callout flex-1 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`no-callout flex-1 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               holding
                 ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200'
                 : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
@@ -165,7 +198,7 @@ export const ObjectiveModal: React.FC<{
           <button
             type="button"
             onClick={() => setPinned((p) => !p)}
-            className={`px-3.5 py-3 rounded-xl border text-xs font-semibold transition ${
+            className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition ${
               pinned
                 ? 'bg-slate-800 border-amber-400 text-amber-300'
                 : 'bg-slate-800/70 border-slate-700 text-slate-300'
@@ -186,6 +219,8 @@ export const CardsModal: React.FC<{
   onClose: () => void;
 }> = ({ game, onTradeTris, onClose }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  useEscapeToClose(onClose);
 
   const ownedSet = useMemo(() => {
     const s = new Set<TerritoryId>();
@@ -220,13 +255,23 @@ export const CardsModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="w-full max-w-2xl max-h-[90dvh] bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <Layers className="w-5 h-5 text-amber-400" /> Le tue Carte ({game.myHand.length})
+    <div
+      onClick={onClose}
+      className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Le tue Carte"
+        className="modal-card w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base min-w-0">
+            <Layers className="w-5 h-5 text-amber-400 shrink-0" />
+            <span className="truncate">Le tue Carte ({game.myHand.length})</span>
             {game.myHand.length >= 5 && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300">
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 shrink-0">
                 Scambio obbligatorio (5+)
               </span>
             )}
@@ -234,24 +279,25 @@ export const CardsModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white"
+            aria-label="Chiudi carte"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Valori di riferimento Tris italiani */}
-        <div className="px-5 py-2 bg-slate-950/60 border-b border-slate-800 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 px-5 py-1.5 bg-slate-950/60 border-b border-slate-800 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
           <span>
-            <b>Valori Tris:</b> 3 Carri = <b>+4</b> · 3 Fanti = <b>+6</b> · 3 Cavalieri = <b>+8</b> ·
-            1+1+1 = <b>+10</b> · Jolly + 2 uguali = <b>+12</b>
+            <b>Tris:</b> 3 Carri <b>+4</b> · 3 Fanti <b>+6</b> · 3 Cavalieri <b>+8</b> · 1+1+1{' '}
+            <b>+10</b> · Jolly+2 <b>+12</b>
           </span>
-          <span className="text-amber-300 font-semibold">+2 per ogni carta territorio posseduto</span>
+          <span className="text-amber-300 font-semibold">+2 per territorio posseduto</span>
         </div>
 
-        <div className="flex-1 overflow-y-auto thin-scroll p-4">
+        <div className="modal-body modal-body-pad thin-scroll p-4">
           {game.myHand.length === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-400">
+            <div className="py-10 text-center text-sm text-slate-400">
               Non hai ancora carte. Conquista almeno un territorio nel tuo turno per pescare dal
               Mazzo Atlante!
             </div>
@@ -274,7 +320,7 @@ export const CardsModal: React.FC<{
                     <TerritorySilhouette
                       territoryId={card.territoryId}
                       symbol={card.symbol}
-                      className="w-full h-24 mb-2"
+                      className="w-full h-20 sm:h-24 mb-2"
                     />
                     <div>
                       <div className="flex items-center justify-between gap-1">
@@ -301,19 +347,19 @@ export const CardsModal: React.FC<{
         </div>
 
         {/* Footer selezione e scambio */}
-        <div className="px-5 py-3.5 bg-slate-950/80 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="modal-footer px-5 py-3 bg-slate-950/80 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {validCombinations.length > 0 && (
               <button
                 type="button"
                 onClick={() => setSelectedIds([...validCombinations[0].cardIds])}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-amber-300"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-amber-300 shrink-0"
               >
                 <Sparkles className="w-3.5 h-3.5" /> Miglior Tris (+
                 {validCombinations[0].evaluation.totalArmies})
               </button>
             )}
-            <div className="text-xs text-slate-300">
+            <div className="text-xs text-slate-300 truncate">
               {currentEval ? (
                 currentEval.valid ? (
                   <span className="text-emerald-300 font-semibold">
@@ -340,7 +386,7 @@ export const CardsModal: React.FC<{
                 setSelectedIds([]);
               }
             }}
-            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 text-slate-950 font-extrabold text-xs transition"
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 text-slate-950 font-extrabold text-xs transition shrink-0"
           >
             {canTradeNow ? 'Scambia Tris' : 'Scambiabile in fase Rinforzo'}
           </button>
@@ -355,75 +401,93 @@ export const ContinentsModal: React.FC<{
   game: PlayerGameView;
   onClose: () => void;
 }> = ({ game, onClose }) => {
+  useEscapeToClose(onClose);
+
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-3xl p-5 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <Globe className="w-5 h-5 text-amber-400" /> Bonus Continenti ("Terre Contese")
+    <div
+      onClick={onClose}
+      className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Bonus Continenti"
+        className="modal-card continents-modal-card w-full max-w-lg bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base truncate">
+            <Globe className="w-5 h-5 text-amber-400 shrink-0" />
+            <span className="truncate">Bonus Continenti ("Terre Contese")</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white"
+            aria-label="Chiudi bonus continenti"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="space-y-2">
-          {CONTINENTS.map((cont) => {
-            const terrs = TERRITORIES.filter((t) => t.continent === cont.id);
-            const owners = new Set(terrs.map((t) => game.territories[t.id]?.ownerId));
-            const soleOwnerId = owners.size === 1 ? [...owners][0] : null;
-            const soleOwner = soleOwnerId
-              ? game.players.find((p) => p.id === soleOwnerId)
-              : undefined;
+        <div className="modal-body modal-body-pad thin-scroll p-4">
+          <div className="continents-grid flex flex-col gap-2">
+            {CONTINENTS.map((cont) => {
+              const terrs = TERRITORIES.filter((t) => t.continent === cont.id);
+              const owners = new Set(terrs.map((t) => game.territories[t.id]?.ownerId));
+              const soleOwnerId = owners.size === 1 ? [...owners][0] : null;
+              const soleOwner = soleOwnerId
+                ? game.players.find((p) => p.id === soleOwnerId)
+                : undefined;
 
-            const myOwnedInCont = game.myPlayerId
-              ? terrs.filter((t) => game.territories[t.id]?.ownerId === game.myPlayerId).length
-              : 0;
+              const myOwnedInCont = game.myPlayerId
+                ? terrs.filter((t) => game.territories[t.id]?.ownerId === game.myPlayerId).length
+                : 0;
 
-            return (
-              <div
-                key={cont.id}
-                className="px-3.5 py-2.5 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-3">
-                  <span
-                    className="w-9 h-8 rounded-xl font-extrabold text-sm text-slate-950 flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: cont.color }}
-                  >
-                    +{cont.bonus}
-                  </span>
-                  <div>
-                    <div className="text-sm font-bold text-white">{cont.name}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {cont.expectedTerritories} territori
-                      {game.myPlayerId && ` · Tuoi: ${myOwnedInCont}/${cont.expectedTerritories}`}
+              return (
+                <div
+                  key={cont.id}
+                  className="continents-item px-3.5 py-2.5 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2 min-w-0"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="continents-bonus-badge w-9 h-8 rounded-xl font-extrabold text-sm text-slate-950 flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: cont.color }}
+                    >
+                      +{cont.bonus}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-bold text-white truncate">
+                        {cont.name}
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {cont.expectedTerritories} terr.
+                        {game.myPlayerId && ` · Tuoi: ${myOwnedInCont}/${cont.expectedTerritories}`}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div>
-                  {soleOwner ? (
-                    <span
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border"
-                      style={{
-                        backgroundColor: `${PLAYER_COLOR_META[soleOwner.color].hex}25`,
-                        borderColor: PLAYER_COLOR_META[soleOwner.color].hex,
-                        color: '#ffffff',
-                      }}
-                    >
-                      <Award className="w-3.5 h-3.5" /> {soleOwner.name}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-slate-500">Conteso</span>
-                  )}
+                  <div className="shrink-0">
+                    {soleOwner ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border max-w-[7rem] truncate"
+                        style={{
+                          backgroundColor: `${PLAYER_COLOR_META[soleOwner.color].hex}25`,
+                          borderColor: PLAYER_COLOR_META[soleOwner.color].hex,
+                          color: '#ffffff',
+                        }}
+                      >
+                        <Award className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{soleOwner.name}</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-500">Conteso</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>
@@ -435,25 +499,37 @@ export const LogModal: React.FC<{
   game: PlayerGameView;
   onClose: () => void;
 }> = ({ game, onClose }) => {
+  useEscapeToClose(onClose);
   const reversed = [...game.log].reverse();
 
   return (
-    <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg max-h-[82dvh] bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 font-bold text-white">
-            <ScrollText className="w-5 h-5 text-amber-400" /> Registro Azioni & Dadi
+    <div
+      onClick={onClose}
+      className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Registro Azioni e Dadi"
+        className="modal-card w-full max-w-lg bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base truncate">
+            <ScrollText className="w-5 h-5 text-amber-400 shrink-0" />
+            <span className="truncate">Registro Azioni & Dadi</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white"
+            aria-label="Chiudi registro azioni"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto thin-scroll p-4 space-y-2">
+        <div className="modal-body modal-body-pad thin-scroll p-4 space-y-2">
           {reversed.map((entry) => {
             const p = entry.playerId
               ? game.players.find((pl) => pl.id === entry.playerId)
@@ -486,29 +562,48 @@ export const GameOverModal: React.FC<{
   onBackToLobby: () => void;
   onInspectMap: () => void;
 }> = ({ game, isHost, onBackToLobby, onInspectMap }) => {
+  useEscapeToClose(onInspectMap);
+
   const winner = game.players.find((p) => p.id === game.winnerId);
   const winMeta = winner ? PLAYER_COLOR_META[winner.color] : PLAYER_COLOR_META.yellow;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl max-h-[90dvh] bg-slate-900 border-2 border-amber-400/70 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-        <div className="p-6 text-center bg-gradient-to-b from-amber-500/20 to-transparent border-b border-slate-800">
-          <Trophy className="w-12 h-12 text-amber-400 mx-auto mb-2" />
-          <div className="text-xs font-bold uppercase tracking-widest text-amber-300">
+    <div
+      onClick={onInspectMap}
+      className="modal-backdrop z-50 bg-slate-950/80 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Riepilogo Vittoria"
+        className="modal-card w-full max-w-xl bg-slate-900 border-2 border-amber-400/70 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header gameover-hero relative p-5 text-center bg-gradient-to-b from-amber-500/20 to-transparent border-b border-slate-800">
+          <button
+            type="button"
+            onClick={onInspectMap}
+            aria-label="Chiudi riepilogo e osserva mappa"
+            className="modal-close-btn absolute top-2.5 right-2.5 rounded-xl hover:bg-slate-800/80 text-slate-300 hover:text-white transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <Trophy className="gameover-trophy-icon w-10 h-10 text-amber-400 mx-auto mb-1.5" />
+          <div className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
             Vittoria!
           </div>
-          <h2 className="font-display text-3xl text-white mt-1">
+          <h2 className="gameover-title font-display text-3xl text-white mt-0.5">
             {winner?.name ?? 'Vincitore'}{' '}
             <span style={{ color: winMeta.ring }}>({winMeta.name})</span>
           </h2>
           {winner?.revealedObjective && (
-            <p className="text-xs text-slate-300 mt-2 max-w-md mx-auto">
+            <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto">
               “{winner.revealedObjective.description}”
             </p>
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto thin-scroll p-4 space-y-2">
+        <div className="modal-body modal-body-pad thin-scroll p-4 space-y-2">
           <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">
             Obiettivi Segreti Rivelati
           </div>
@@ -544,7 +639,7 @@ export const GameOverModal: React.FC<{
           })}
         </div>
 
-        <div className="px-5 py-3.5 bg-slate-950/80 border-t border-slate-800 flex items-center justify-end gap-2.5">
+        <div className="modal-footer px-5 py-3 bg-slate-950/80 border-t border-slate-800 flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onInspectMap}

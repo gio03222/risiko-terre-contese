@@ -199,7 +199,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               Stanza Multiplayer
             </div>
             <div className="flex items-center gap-2.5 mt-0.5">
-              <span className="font-mono text-2xl font-extrabold text-amber-400 tracking-wider">
+              <span className="whitespace-nowrap font-mono text-2xl font-extrabold text-amber-400 tracking-wider">
                 {room.roomCode}
               </span>
               <button

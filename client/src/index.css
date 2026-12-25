@@ -57,6 +57,52 @@ body,
   bottom: max(0.75rem, var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
+/* --- Contenitori Modali / Overlay Safe-Area (mai fuori schermo sopra o sotto) --- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  padding-left: max(8px, env(safe-area-inset-left, 0px));
+  padding-right: max(8px, env(safe-area-inset-right, 0px));
+  padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  padding-top: max(8px, var(--safe-top, env(safe-area-inset-top, 0px)));
+  overflow: hidden;
+}
+
+.modal-card {
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header,
+.modal-footer {
+  flex-shrink: 0;
+}
+
+.modal-close-btn {
+  min-width: 36px;
+  min-height: 36px;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
 /* Nasconde scrollbar mantenendo scroll fluido (es. lista giocatori in orizzontale) */
 .no-scrollbar {
   scrollbar-width: none;
@@ -162,6 +208,120 @@ body,
     padding-bottom: max(0.45rem, var(--safe-bottom, env(safe-area-inset-bottom, 0px))) !important;
     padding-left: max(0.75rem, var(--safe-left, env(safe-area-inset-left, 0px))) !important;
     padding-right: max(0.75rem, var(--safe-right, env(safe-area-inset-right, 0px))) !important;
+  }
+
+  /* Modali informativi compatti in orizzontale */
+  .modal-card {
+    border-radius: 1.15rem !important;
+  }
+
+  .modal-header {
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+    padding-left: 0.85rem !important;
+    padding-right: 0.55rem !important;
+  }
+
+  .modal-footer {
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+    padding-left: 0.85rem !important;
+    padding-right: 0.85rem !important;
+  }
+
+  .modal-body-pad {
+    padding: 0.55rem 0.85rem !important;
+  }
+
+  /* Bonus Continenti: griglia 2 colonne x 3 righe senza bisogno di scroll */
+  .continents-modal-card {
+    max-width: 38rem !important;
+  }
+
+  .continents-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem !important;
+  }
+
+  .continents-item {
+    padding: 0.375rem 0.6rem !important;
+    border-radius: 0.75rem !important;
+  }
+
+  .continents-bonus-badge {
+    width: 2rem !important;
+    height: 1.7rem !important;
+    font-size: 0.75rem !important;
+    border-radius: 0.5rem !important;
+  }
+
+  /* Obiettivo Segreto compatto in orizzontale */
+  .objective-hold-box {
+    height: 6.75rem !important;
+    padding: 0.65rem !important;
+  }
+
+  /* Fine Partita compatta in orizzontale */
+  .gameover-hero {
+    padding: 0.45rem 0.85rem !important;
+  }
+
+  .gameover-trophy-icon {
+    width: 1.5rem !important;
+    height: 1.5rem !important;
+    margin-bottom: 0.1rem !important;
+  }
+
+  .gameover-title {
+    font-size: 1.25rem !important;
+    margin-top: 0 !important;
+  }
+
+  /* Scelta Dadi Difesa compatta in orizzontale */
+  .defense-roll-mat {
+    padding-top: 0.5rem !important;
+    padding-bottom: 0.5rem !important;
+    gap: 0.35rem !important;
+  }
+
+  /* Overlay Lancio Dadi (3v3 + perdite + conquista <= ~275-295px senza scroll) */
+  .dice-modal-card {
+    width: min(92vw, 21.5rem) !important;
+    border-radius: 1.1rem !important;
+  }
+
+  .dice-modal-header {
+    padding: 0.25rem 0.45rem 0.25rem 0.75rem !important;
+  }
+
+  .dice-modal-body {
+    padding: 0.25rem 0.75rem !important;
+  }
+
+  .dice-labels-row {
+    margin-bottom: 0.25rem !important;
+    font-size: 10px !important;
+  }
+
+  .dice-arena {
+    padding: 0.375rem 0.65rem !important;
+    gap: 6px !important;
+  }
+
+  .dice-modal-footer {
+    padding: 0.35rem 0.75rem !important;
+    min-height: 0 !important;
+  }
+
+  .dice-losses-row {
+    font-size: 11px !important;
+  }
+
+  .dice-conquest-banner {
+    padding: 0.2rem 0.5rem !important;
+    font-size: 11px !important;
+    border-radius: 0.6rem !important;
   }
 }
 
