@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type {
+  BotDifficulty,
+  BotSpeed,
   GameAction,
   GameEvent,
+  GameSettings,
   InitialPlacementMode,
   PlayerColor,
   PlayerGameView,
+  PlayerSkin,
   RoomPublicState,
   TerritoryId,
 } from '@risiko/shared';
@@ -16,6 +20,7 @@ import { GameTable } from './components/GameTable';
 import { LobbyView } from './components/LobbyView';
 import { MapBoard, type MarkerOverride } from './components/MapBoard';
 import { CommsProvider, type CommsParticipant } from './context/CommsContext';
+import type { GameEventsPacket } from './hooks/useMapFeedback';
 import type { ChatSocketLike } from './hooks/useRoomChat';
 import type { VoiceSocketLike } from './hooks/useVoiceChat';
 import {
@@ -34,14 +39,18 @@ export const App: React.FC = () => {
 
   const [connected, setConnected] = useState(socket.connected);
   const [room, setRoom] = useState<RoomPublicState | null>(null);
+  const [roomSkins, setRoomSkins] = useState<Record<string, PlayerSkin>>({});
   const [game, setGame] = useState<PlayerGameView | null>(null);
   const [mySeatId, setMySeatId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [standaloneDebug, setStandaloneDebug] = useState<boolean>(urlDebug && !urlRoomCode);
 
   // Stato univoco dell'ultimo lancio dadi / conquista: consumato una sola volta per batchId
   const [combatBatch, setCombatBatch] = useState<CombatRollBatch | null>(null);
   const lastSeenRollIdRef = useRef<number>(0);
+  const [eventsPacket, setEventsPacket] = useState<GameEventsPacket | null>(null);
+  const eventsPacketSeqRef = useRef<number>(1);
 
   const [debugSelected, setDebugSelected] = useState<TerritoryId | null>(null);
   const [debugOverrides, setDebugOverrides] = useState<
@@ -133,6 +142,9 @@ export const App: React.FC = () => {
       setGame(nextView);
     };
     const onGameEvents = (events: GameEvent[]) => {
+      if (events.length > 0) {
+        setEventsPacket({ seq: eventsPacketSeqRef.current++, events });
+      }
       const newRolls = events
         .filter((ev): ev is Extract<GameEvent, { type: 'DICE_ROLLED' }> => ev.type === 'DICE_ROLLED')
         .map((ev) => ev.roll)
@@ -155,15 +167,38 @@ export const App: React.FC = () => {
     const onKicked = (reason: string) => {
       clearSavedSession();
       setRoom(null);
+      setRoomSkins({});
       setGame(null);
       setCombatBatch(null);
       setMySeatId(null);
       showTransientError(reason);
     };
+    const onRoomSkins = (skins: Record<string, PlayerSkin>) => {
+      setRoomSkins(skins ?? {});
+    };
+    const onRoomSkinUpdated = ({
+      seatId,
+      skin,
+    }: {
+      seatId: string;
+      skin: PlayerSkin;
+    }) => {
+      setRoomSkins((prev) => {
+        const next = { ...prev };
+        if (!skin || skin.kind === 'classic') {
+          delete next[seatId];
+        } else {
+          next[seatId] = skin;
+        }
+        return next;
+      });
+    };
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('room:state', onRoomState);
+    socket.on('room:skins', onRoomSkins);
+    socket.on('room:skinUpdated', onRoomSkinUpdated);
     socket.on('game:state', onGameState);
     socket.on('game:events', onGameEvents);
     socket.on('room:kicked', onKicked);
@@ -176,6 +211,8 @@ export const App: React.FC = () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('room:state', onRoomState);
+      socket.off('room:skins', onRoomSkins);
+      socket.off('room:skinUpdated', onRoomSkinUpdated);
       socket.off('game:state', onGameState);
       socket.off('game:events', onGameEvents);
       socket.off('room:kicked', onKicked);
@@ -183,12 +220,13 @@ export const App: React.FC = () => {
   }, [urlRoomCode]);
 
   const handleCreateRoom = (name: string) => {
-    savePlayerName(name);
+    setNameError(null);
     socket.emit('room:create', { name }, (res) => {
       if (!res.ok) {
         showTransientError(res.error);
         return;
       }
+      savePlayerName(name);
       saveSession({
         roomCode: res.data.roomCode,
         seatId: res.data.seatId,
@@ -197,16 +235,22 @@ export const App: React.FC = () => {
       setMySeatId(res.data.seatId);
       setRoom(res.data.room);
       setErrorMsg(null);
+      setNameError(null);
     });
   };
 
   const handleJoinRoom = (roomCode: string, name: string) => {
-    savePlayerName(name);
+    setNameError(null);
     socket.emit('room:join', { roomCode, name }, (res) => {
       if (!res.ok) {
-        showTransientError(res.error);
+        if (res.code === 'NAME_TAKEN' || res.error === 'Nome già in uso') {
+          setNameError(res.error || 'Nome già in uso');
+        } else {
+          showTransientError(res.error);
+        }
         return;
       }
+      savePlayerName(name);
       saveSession({
         roomCode: res.data.roomCode,
         seatId: res.data.seatId,
@@ -215,6 +259,7 @@ export const App: React.FC = () => {
       setMySeatId(res.data.seatId);
       setRoom(res.data.room);
       setErrorMsg(null);
+      setNameError(null);
     });
   };
 
@@ -222,6 +267,7 @@ export const App: React.FC = () => {
     socket.emit('room:leave', () => {
       clearSavedSession();
       setRoom(null);
+      setRoomSkins({});
       setGame(null);
       setCombatBatch(null);
       setMySeatId(null);
@@ -303,14 +349,26 @@ export const App: React.FC = () => {
       {room && room.status === 'IN_GAME' && game ? (
         <GameTable
           room={room}
+          roomSkins={roomSkins}
           game={game}
           combatBatch={combatBatch}
+          eventsPacket={eventsPacket}
           onConsumeCombatBatch={handleConsumeCombatBatch}
           debugEnabledInUrl={urlDebug}
           errorToast={errorMsg}
           onAction={handleAction}
           onBotTakeover={(seatId) => {
             socket.emit('host:botTakeover', { seatId }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onFastForwardBot={() => {
+            socket.emit('game:fastForwardBot', (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onSetBotSpeed={(botSpeed: BotSpeed) => {
+            socket.emit('lobby:updateSettings', { botSpeed }, (res) => {
               if (!res.ok) showTransientError(res.error);
             });
           }}
@@ -325,15 +383,23 @@ export const App: React.FC = () => {
         <LobbyView
           connected={connected}
           room={room}
+          roomSkins={roomSkins}
           mySeatId={mySeatId}
           initialJoinCode={urlRoomCode}
           savedName={loadSavedPlayerName()}
           errorMsg={errorMsg}
+          nameError={nameError}
+          onClearNameError={() => setNameError(null)}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onLeaveRoom={handleLeaveRoom}
           onSetColor={(color: PlayerColor) => {
             socket.emit('lobby:setColor', { color }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onSetSkin={(skin: PlayerSkin, targetSeatId?: string) => {
+            socket.emit('lobby:setSkin', { skin, targetSeatId }, (res) => {
               if (!res.ok) showTransientError(res.error);
             });
           }}
@@ -344,6 +410,16 @@ export const App: React.FC = () => {
           }}
           onAddBot={() => {
             socket.emit('lobby:addBot', (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onSetBotDifficulty={(seatId: string, difficulty: BotDifficulty) => {
+            socket.emit('lobby:setBotDifficulty', { seatId, difficulty }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
+          onUpdateSettings={(patch: Partial<GameSettings>) => {
+            socket.emit('lobby:updateSettings', patch, (res) => {
               if (!res.ok) showTransientError(res.error);
             });
           }}

@@ -2,6 +2,7 @@ import { CARD_BY_ID } from './cards.js';
 import type { TerritoryId } from './map/territories.js';
 import { OBJECTIVE_BY_ID, isDestroyObjectiveFallback } from './objectives.js';
 import type {
+  BotDifficulty,
   CardDef,
   DiceRollRecord,
   GameLogEntry,
@@ -20,6 +21,7 @@ export interface PublicPlayerView {
   name: string;
   color: PlayerColor;
   isBot: boolean;
+  botDifficulty?: BotDifficulty;
   connected: boolean;
   autoMaxDefense: boolean;
   eliminated: boolean;
@@ -84,6 +86,7 @@ export function createPlayerView(state: GameState, viewerId: string | null): Pla
       name: p.name,
       color: p.color,
       isBot: p.isBot,
+      botDifficulty: p.botDifficulty,
       connected: p.connected,
       autoMaxDefense: p.autoMaxDefense,
       eliminated: p.eliminated,

@@ -10,6 +10,7 @@ import {
   PLAYER_COLOR_META,
   TERRITORIES,
   type PlayerColor,
+  type PlayerSkin,
   type TerritoryId,
   type TerritoryState,
 } from '@risiko/shared';
@@ -19,22 +20,110 @@ import {
   SEA_ROUTE_SEGMENTS,
   TERRITORY_PATHS,
 } from '../data/mapPaths.generated';
+import type {
+  ActiveAttackArrow,
+  TerritoryDeltaBubble,
+  TerritoryPulseEffect,
+} from '../hooks/useMapFeedback';
+import { PlayerSkinPatternDef } from './SkinPatterns';
 
 export interface MarkerOverride {
   x: number;
   y: number;
 }
 
+export interface PreviewAttackArrow {
+  from: TerritoryId;
+  to: TerritoryId;
+  colorHex: string;
+}
+
 interface MapBoardProps {
   territories?: Record<TerritoryId, TerritoryState>;
   playerColorById?: Record<string, PlayerColor>;
+  playerSkinsById?: Record<string, PlayerSkin>;
   selectedTerritory: TerritoryId | null;
   highlightedTargets: ReadonlySet<TerritoryId>;
   secondaryTerritory?: TerritoryId | null;
+  deltaBubbles?: Partial<Record<TerritoryId, TerritoryDeltaBubble>>;
+  territoryPulses?: Partial<Record<TerritoryId, TerritoryPulseEffect>>;
+  activeAttackArrows?: ActiveAttackArrow[];
+  previewAttackArrow?: PreviewAttackArrow | null;
   onTerritoryClick: (id: TerritoryId) => void;
   debugMode: boolean;
   markerOverrides: Partial<Record<TerritoryId, MarkerOverride>>;
   onDebugMarkerMove?: (id: TerritoryId, x: number, y: number) => void;
+}
+
+function isPacificWrapPair(from: TerritoryId, to: TerritoryId): boolean {
+  return (
+    (from === 'alaska' && to === 'kamchatka') ||
+    (from === 'kamchatka' && to === 'alaska')
+  );
+}
+
+interface CurvedArrowGeometry {
+  paths: string[];
+  isShort: boolean;
+}
+
+/** Calcola 1 curva Bezier quadratica (normale) oppure 2 mezze frecce orizzontali ai bordi (wrap Alaska <-> Kamchatka) */
+function buildCurvedArrowGeometry(
+  fromPt: { x: number; y: number },
+  toPt: { x: number; y: number },
+  isWrap: boolean
+): CurvedArrowGeometry {
+  if (isWrap) {
+    const W = MAP_VIEWBOX.width;
+    if (fromPt.x < toPt.x) {
+      // Alaska (sinistra) -> esce a sinistra, rientra da destra -> Kamchatka
+      const p1 = `M ${(fromPt.x - 18).toFixed(1)} ${fromPt.y.toFixed(1)} Q ${(fromPt.x * 0.45).toFixed(1)} ${(fromPt.y - 14).toFixed(1)} 14 ${(fromPt.y - 4).toFixed(1)}`;
+      const p2 = `M ${(W - 8).toFixed(1)} ${(toPt.y - 4).toFixed(1)} Q ${(W - (W - toPt.x) * 0.45).toFixed(1)} ${(toPt.y - 14).toFixed(1)} ${(toPt.x + 22.5).toFixed(1)} ${toPt.y.toFixed(1)}`;
+      return { paths: [p1, p2], isShort: false };
+    } else {
+      // Kamchatka (destra) -> esce a destra, rientra da sinistra -> Alaska
+      const p1 = `M ${(fromPt.x + 18).toFixed(1)} ${fromPt.y.toFixed(1)} Q ${(W - (W - fromPt.x) * 0.45).toFixed(1)} ${(fromPt.y - 14).toFixed(1)} ${(W - 14).toFixed(1)} ${(fromPt.y - 4).toFixed(1)}`;
+      const p2 = `M 8 ${(toPt.y - 4).toFixed(1)} Q ${(toPt.x * 0.45).toFixed(1)} ${(toPt.y - 14).toFixed(1)} ${(toPt.x - 22.5).toFixed(1)} ${toPt.y.toFixed(1)}`;
+      return { paths: [p1, p2], isShort: false };
+    }
+  }
+
+  const dx = toPt.x - fromPt.x;
+  const dy = toPt.y - fromPt.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1) return { paths: [], isShort: false };
+
+  const isShort = dist < 76;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const startPad = Math.min(18, dist * 0.24);
+  // Arretra leggermente il punto finale così la punta più grossa si ferma appena sul bordo esterno del badge (r=15.5)
+  const endPad = isShort ? Math.min(20.5, dist * 0.34) : Math.min(22.5, dist * 0.32);
+
+  const sx = fromPt.x + ux * startPad;
+  const sy = fromPt.y + uy * startPad;
+  const ex = toPt.x - ux * endPad;
+  const ey = toPt.y - uy * endPad;
+
+  // Curvatura morbida orientata coerentemente verso l'alto
+  let nx = -uy;
+  let ny = ux;
+  if (ny > 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const curveOffset = isShort
+    ? Math.min(22, Math.max(12, dist * 0.2))
+    : Math.min(54, Math.max(22, dist * 0.22));
+  const cx = (sx + ex) / 2 + nx * curveOffset;
+  const cy = (sy + ey) / 2 + ny * curveOffset;
+
+  return {
+    paths: [
+      `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+    ],
+    isShort,
+  };
 }
 
 const GRID_X = [
@@ -45,9 +134,14 @@ const GRID_Y = [197.4, 347.0, 539.1, 682.3, 825.2, 974.8];
 export const MapBoard: React.FC<MapBoardProps> = ({
   territories,
   playerColorById,
+  playerSkinsById,
   selectedTerritory,
   highlightedTargets,
   secondaryTerritory,
+  deltaBubbles,
+  territoryPulses,
+  activeAttackArrows,
+  previewAttackArrow,
   onTerritoryClick,
   debugMode,
   markerOverrides,
@@ -203,6 +297,96 @@ export const MapBoard: React.FC<MapBoardProps> = ({
               <filter id="badgeShadow" x="-30%" y="-30%" width="160%" height="160%">
                 <feDropShadow dx="0" dy="2" stdDeviation="2.2" floodColor="#000000" floodOpacity="0.55" />
               </filter>
+              {!useAtlasColors &&
+                Object.entries(playerSkinsById ?? {}).map(([pid, skin]) =>
+                  skin && skin.kind !== 'classic' ? (
+                    <PlayerSkinPatternDef
+                      key={`skin-def-${pid}`}
+                      patternId={`player-skin-${pid}`}
+                      skin={skin}
+                    />
+                  ) : null
+                )}
+              {previewAttackArrow && (
+                <>
+                  <marker
+                    id="arrow-head-preview"
+                    viewBox="0 0 24 20"
+                    refX="19.5"
+                    refY="10"
+                    markerWidth="21"
+                    markerHeight="17.5"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 2 2 L 22 10 L 2 18 L 6.5 10 Z"
+                      fill={previewAttackArrow.colorHex}
+                      stroke="#09111a"
+                      strokeWidth="2.2"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                  <marker
+                    id="arrow-head-preview-short"
+                    viewBox="0 0 24 20"
+                    refX="19"
+                    refY="10"
+                    markerWidth="15.5"
+                    markerHeight="13"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 2 2 L 22 10 L 2 18 L 6.5 10 Z"
+                      fill={previewAttackArrow.colorHex}
+                      stroke="#09111a"
+                      strokeWidth="2.4"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                </>
+              )}
+              {(activeAttackArrows ?? []).map((arrow) => (
+                <React.Fragment key={`m-${arrow.id}-${arrow.seq}`}>
+                  <marker
+                    id={`arrow-head-${arrow.seq}`}
+                    viewBox="0 0 24 20"
+                    refX="19.5"
+                    refY="10"
+                    markerWidth="23"
+                    markerHeight="19"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 2 2 L 22 10 L 2 18 L 6.5 10 Z"
+                      fill={arrow.colorHex}
+                      stroke="#09111a"
+                      strokeWidth="2.3"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                  <marker
+                    id={`arrow-head-${arrow.seq}-short`}
+                    viewBox="0 0 24 20"
+                    refX="19"
+                    refY="10"
+                    markerWidth="16.5"
+                    markerHeight="14"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 2 2 L 22 10 L 2 18 L 6.5 10 Z"
+                      fill={arrow.colorHex}
+                      stroke="#09111a"
+                      strokeWidth="2.5"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                </React.Fragment>
+              ))}
             </defs>
 
             {/* Mare trasparente: si fonde senza stacchi con il background #3b6e78 (Planisfero.pdf) */}
@@ -233,44 +417,84 @@ export const MapBoard: React.FC<MapBoardProps> = ({
               )}
             </g>
 
-            {/* I 42 Territori interattivi vettoriali */}
+            {/* I 42 Territori interattivi vettoriali (con supporto skin "gratta e vinci" + velo 15% + bordo colore giocatore) */}
             <g fillRule="evenodd" strokeLinejoin="round">
               {TERRITORIES.map((t) => {
                 const tState = territories?.[t.id];
-                const ownerColor = tState ? playerColorById?.[tState.ownerId] : undefined;
+                const ownerId = tState?.ownerId;
+                const ownerColor = ownerId ? playerColorById?.[ownerId] : undefined;
                 const colorMeta = ownerColor ? PLAYER_COLOR_META[ownerColor] : undefined;
+
+                const activeSkin =
+                  !useAtlasColors && ownerId ? playerSkinsById?.[ownerId] : undefined;
+                const hasSkin = Boolean(
+                  activeSkin && activeSkin.kind !== 'classic' && colorMeta && ownerId
+                );
 
                 const isSelected = selectedTerritory === t.id;
                 const isSecondary = secondaryTerritory === t.id;
                 const isTarget = highlightedTargets.has(t.id);
 
-                const fill =
+                const dimmed = Boolean(
+                  selectedTerritory && !isSelected && !isTarget && !isSecondary
+                );
+                const flatFill =
                   !colorMeta || useAtlasColors ? t.originalColor : colorMeta.mapFill;
+                const borderStroke = isSelected
+                  ? '#ffffff'
+                  : isSecondary
+                    ? '#fde047'
+                    : isTarget
+                      ? '#fef08a'
+                      : hasSkin
+                        ? colorMeta!.hex
+                        : '#0c2f38';
+                const borderWidth = isSelected
+                  ? 4.4
+                  : isTarget || isSecondary
+                    ? 3.6
+                    : hasSkin
+                      ? 2.6
+                      : 1.55;
+
+                if (!hasSkin) {
+                  return (
+                    <path
+                      key={t.id}
+                      d={TERRITORY_PATHS[t.id]}
+                      fill={flatFill}
+                      fillOpacity={dimmed ? 0.78 : 0.95}
+                      stroke={borderStroke}
+                      strokeWidth={borderWidth}
+                      className="cursor-pointer transition-[fill-opacity,stroke-width] duration-150 hover:brightness-110"
+                      onPointerDown={handleTerritoryPointerDown}
+                      onPointerUp={(e) => handleTerritoryPointerUp(e, t.id)}
+                    />
+                  );
+                }
 
                 return (
-                  <path
-                    key={t.id}
-                    d={TERRITORY_PATHS[t.id]}
-                    fill={fill}
-                    fillOpacity={
-                      selectedTerritory && !isSelected && !isTarget && !isSecondary
-                        ? 0.78
-                        : 0.95
-                    }
-                    stroke={
-                      isSelected
-                        ? '#ffffff'
-                        : isSecondary
-                          ? '#fde047'
-                          : isTarget
-                            ? '#fef08a'
-                            : '#0c2f38'
-                    }
-                    strokeWidth={isSelected ? 4.2 : isTarget || isSecondary ? 3.4 : 1.55}
-                    className="cursor-pointer transition-[fill-opacity,stroke-width] duration-150 hover:brightness-110"
-                    onPointerDown={handleTerritoryPointerDown}
-                    onPointerUp={(e) => handleTerritoryPointerUp(e, t.id)}
-                  />
+                  <React.Fragment key={t.id}>
+                    <path
+                      d={TERRITORY_PATHS[t.id]}
+                      fill={`url(#player-skin-${ownerId})`}
+                      fillOpacity={dimmed ? 0.76 : 0.98}
+                      stroke="#081a20"
+                      strokeWidth={borderWidth + 1.2}
+                      className="cursor-pointer transition-[fill-opacity] duration-150 hover:brightness-110"
+                      onPointerDown={handleTerritoryPointerDown}
+                      onPointerUp={(e) => handleTerritoryPointerUp(e, t.id)}
+                    />
+                    {/* Velo colore base ~15% + bordo netto nel colore base del giocatore per leggibilità immediata */}
+                    <path
+                      d={TERRITORY_PATHS[t.id]}
+                      fill={colorMeta!.mapFill}
+                      fillOpacity={0.15}
+                      stroke={borderStroke}
+                      strokeWidth={borderWidth}
+                      pointerEvents="none"
+                    />
+                  </React.Fragment>
                 );
               })}
             </g>
@@ -378,6 +602,77 @@ export const MapBoard: React.FC<MapBoardProps> = ({
               </g>
             )}
 
+            {/* Frecce curve di attacco (anteprima targeting tratteggiata + attacchi attivi solidi) */}
+            <g className="pointer-events-none">
+              {previewAttackArrow && (() => {
+                const fromPt = markerCoords[previewAttackArrow.from];
+                const toPt = markerCoords[previewAttackArrow.to];
+                const isWrap = isPacificWrapPair(
+                  previewAttackArrow.from,
+                  previewAttackArrow.to
+                );
+                const { paths, isShort } = buildCurvedArrowGeometry(fromPt, toPt, isWrap);
+                const markerId = isShort ? 'arrow-head-preview-short' : 'arrow-head-preview';
+                return paths.map((d, idx) => (
+                  <g key={`prev-arrow-${idx}`}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="#09111a"
+                      strokeWidth="6.8"
+                      strokeLinecap="round"
+                      strokeOpacity="0.68"
+                      strokeDasharray="10 7"
+                      className="map-arrow-preview"
+                    />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={previewAttackArrow.colorHex}
+                      strokeWidth="3.8"
+                      strokeLinecap="round"
+                      strokeDasharray="10 7"
+                      markerEnd={`url(#${markerId})`}
+                      className="map-arrow-preview"
+                    />
+                  </g>
+                ));
+              })()}
+
+              {(activeAttackArrows ?? []).map((arrow) => {
+                const fromPt = markerCoords[arrow.from];
+                const toPt = markerCoords[arrow.to];
+                const { paths, isShort } = buildCurvedArrowGeometry(fromPt, toPt, arrow.isWrap);
+                const markerId = isShort
+                  ? `arrow-head-${arrow.seq}-short`
+                  : `arrow-head-${arrow.seq}`;
+                return (
+                  <g key={`act-arrow-${arrow.id}-${arrow.seq}`} className="map-arrow-active">
+                    {paths.map((d, idx) => (
+                      <g key={idx}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#09111a"
+                          strokeWidth="8.5"
+                          strokeLinecap="round"
+                          strokeOpacity="0.85"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={arrow.colorHex}
+                          strokeWidth="5"
+                          strokeLinecap="round"
+                          markerEnd={`url(#${markerId})`}
+                        />
+                      </g>
+                    ))}
+                  </g>
+                );
+              })}
+            </g>
+
             {/* Etichette nome territorio + Badge Armate (trascinabili in modalità ?debug=1) */}
             <g>
               {TERRITORIES.map((t) => {
@@ -389,6 +684,7 @@ export const MapBoard: React.FC<MapBoardProps> = ({
 
                 const isSelected = selectedTerritory === t.id;
                 const isTarget = highlightedTargets.has(t.id);
+                const pulse = territoryPulses?.[t.id];
 
                 const badgeFill = colorMeta ? colorMeta.badgeBg : '#0f172a';
                 const badgeText = colorMeta ? colorMeta.badgeText : '#f8fafc';
@@ -417,6 +713,18 @@ export const MapBoard: React.FC<MapBoardProps> = ({
                       }
                     }}
                   >
+                    {pulse && (
+                      <circle
+                        key={`pulse-${t.id}-${pulse.seq}`}
+                        r={pulse.kind === 'conquest' ? 23 : 21}
+                        fill="none"
+                        stroke={pulse.kind === 'conquest' ? '#fde047' : '#ffffff'}
+                        strokeWidth={pulse.kind === 'conquest' ? 3.8 : 3}
+                        className={
+                          pulse.kind === 'conquest' ? 'map-conquest-ring' : 'map-impact-ring'
+                        }
+                      />
+                    )}
                     {isTarget && (
                       <circle
                         r={21}
@@ -462,6 +770,52 @@ export const MapBoard: React.FC<MapBoardProps> = ({
                 );
               })}
             </g>
+
+            {/* Bollini circolari fluttuanti +X / -X nel colore del giocatore che agisce */}
+            {deltaBubbles && (
+              <g className="pointer-events-none">
+                {TERRITORIES.map((t) => {
+                  const bubble = deltaBubbles[t.id];
+                  if (!bubble) return null;
+                  const pos = markerCoords[t.id];
+                  const label = bubble.delta > 0 ? `+${bubble.delta}` : `${bubble.delta}`;
+                  const isWide = label.length >= 3;
+                  const r = isWide ? 13 : 12;
+
+                  return (
+                    <g
+                      key={`delta-wrap-${t.id}`}
+                      transform={`translate(${pos.x + 14.5}, ${pos.y - 13.5})`}
+                    >
+                      <g
+                        key={`delta-${t.id}-${bubble.seq}`}
+                        className="map-delta-bubble"
+                        style={{ animationDuration: `${bubble.durationMs}ms` }}
+                      >
+                        <circle
+                          r={r}
+                          fill={bubble.bgHex}
+                          stroke="#ffffff"
+                          strokeWidth="1.9"
+                          filter="url(#badgeShadow)"
+                        />
+                        <text
+                          y="0.5"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={bubble.textHex}
+                          fontSize={isWide ? '10.2' : '11.2'}
+                          fontWeight="800"
+                          fontFamily="Inter, system-ui, sans-serif"
+                        >
+                          {label}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
 
             {/* Titolo decorativo "Terre Contese" nell'angolo in basso a sinistra dell'atlante */}
             <text

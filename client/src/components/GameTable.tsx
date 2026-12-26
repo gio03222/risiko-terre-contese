@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bot,
   Check,
+  ChevronRight,
+  FastForward,
   Flag,
   Globe,
   Layers,
@@ -11,6 +13,7 @@ import {
   MicOff,
   Minus,
   ScrollText,
+  Settings,
   Shield,
   SkipForward,
   Smartphone,
@@ -28,13 +31,21 @@ import {
   TERRITORY_BY_ID,
   hasValidTris,
   maxAttackerDice,
+  type BotSpeed,
   type GameAction,
   type PlayerColor,
   type PlayerGameView,
+  type PlayerSkin,
   type RoomPublicState,
   type TerritoryId,
 } from '@risiko/shared';
 import { useComms } from '../context/CommsContext';
+import { useMapFeedback, type GameEventsPacket } from '../hooks/useMapFeedback';
+import {
+  loadTablePreferences,
+  saveTablePreferences,
+  type TablePreferences,
+} from '../lib/tablePrefs';
 import { useShakeToRoll } from '../lib/useShake';
 import { ChatToggleButton } from './ChatPanel';
 import { DebugPanel } from './DebugPanel';
@@ -48,41 +59,47 @@ import {
   GameOverModal,
   LogModal,
   ObjectiveModal,
+  SkipTrisConfirmModal,
+  TableSettingsModal,
 } from './OverlayPanels';
 import { VoiceControls } from './VoiceControls';
 
 interface GameTableProps {
   room: RoomPublicState;
+  roomSkins: Record<string, PlayerSkin>;
   game: PlayerGameView;
   combatBatch: CombatRollBatch | null;
+  eventsPacket: GameEventsPacket | null;
   onConsumeCombatBatch: (batchId: number) => void;
   debugEnabledInUrl: boolean;
   errorToast: string | null;
   onAction: (action: GameAction) => void;
   onBotTakeover: (seatId: string) => void;
+  onFastForwardBot: () => void;
+  onSetBotSpeed: (speed: BotSpeed) => void;
   onBackToLobby: () => void;
   onLeaveRoom: () => void;
 }
 
-const PHASE_LABELS: Record<PlayerGameView['phase'], string> = {
-  INITIAL_PLACEMENT: 'Piazzamento Iniziale',
-  REINFORCE: 'Fase 1 · Rinforzi',
-  ATTACK: 'Fase 2 · Attacco',
-  DEFENSE_CHOICE: 'Scelta Dadi Difesa',
-  CONQUEST_MOVE: 'Avanzata Post-Conquista',
-  FORTIFY: 'Fase 3 · Spostamento',
-  GAME_OVER: 'Partita Terminata',
-};
+const TURN_STAGES = [
+  { key: 'reinforce', labelFull: 'Rinforzo', labelShort: '1 Rinf' },
+  { key: 'attack', labelFull: 'Attacco', labelShort: '2 Att' },
+  { key: 'fortify', labelFull: 'Spostamento', labelShort: '3 Spost' },
+] as const;
 
 export const GameTable: React.FC<GameTableProps> = ({
   room,
+  roomSkins,
   game,
   combatBatch,
+  eventsPacket,
   onConsumeCombatBatch,
   debugEnabledInUrl,
   errorToast,
   onAction,
   onBotTakeover,
+  onFastForwardBot,
+  onSetBotSpeed,
   onBackToLobby,
   onLeaveRoom,
 }) => {
@@ -94,9 +111,32 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [isDiceRolling, setIsDiceRolling] = useState<boolean>(false);
 
   const [openModal, setOpenModal] = useState<
-    'objective' | 'cards' | 'continents' | 'log' | null
+    'objective' | 'cards' | 'continents' | 'log' | 'settings' | null
   >(null);
+  const [confirmSkipTrisOpen, setConfirmSkipTrisOpen] = useState(false);
   const [hideGameOverModal, setHideGameOverModal] = useState(false);
+
+  const [tablePrefs, setTablePrefs] = useState<TablePreferences>(() => loadTablePreferences());
+  const [mutedBannerForMatch, setMutedBannerForMatch] = useState(false);
+
+  const updateTablePrefs = useCallback((patch: Partial<TablePreferences>) => {
+    setTablePrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveTablePreferences(next);
+      return next;
+    });
+  }, []);
+
+  // Reset del silenziamento per-partita quando cambia stanza o inizia una nuova partita
+  useEffect(() => {
+    setMutedBannerForMatch(false);
+  }, [room.roomCode]);
+
+  useEffect(() => {
+    if (game.phase === 'INITIAL_PLACEMENT' && game.turnNumber === 0) {
+      setMutedBannerForMatch(false);
+    }
+  }, [game.phase, game.turnNumber]);
 
   const [debugOpen, setDebugOpen] = useState(debugEnabledInUrl);
   const [markerOverrides, setMarkerOverrides] = useState<
@@ -132,6 +172,38 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
     return map;
   }, [game.players]);
+
+  const effectiveSkinsByPlayerId = useMemo(() => {
+    const out: Record<string, PlayerSkin> = {};
+    for (const [pid, skin] of Object.entries(roomSkins)) {
+      if (!skin || skin.kind === 'classic') continue;
+      if (pid === game.myPlayerId || tablePrefs.showOpponentSkins) {
+        out[pid] = skin;
+      }
+    }
+    return out;
+  }, [roomSkins, game.myPlayerId, tablePrefs.showOpponentSkins]);
+
+  const { bubbles: mapDeltaBubbles, pulses: mapPulses, activeArrows: mapActiveArrows } =
+    useMapFeedback({
+      territories: game.territories,
+      playerColorById,
+      currentTurnPlayerId: game.currentTurnPlayerId,
+      phase: game.phase,
+      fortifyUsedThisTurn: game.fortifyUsedThisTurn,
+      eventsPacket,
+    });
+
+  const previewAttackArrow = useMemo(() => {
+    if (!isMyTurn || game.phase !== 'ATTACK' || !selectedFrom || !selectedTo || !myPlayer) {
+      return null;
+    }
+    return {
+      from: selectedFrom,
+      to: selectedTo,
+      colorHex: PLAYER_COLOR_META[myPlayer.color].hex,
+    };
+  }, [isMyTurn, game.phase, selectedFrom, selectedTo, myPlayer]);
 
   // Reset selezione quando cambia fase o giocatore di turno
   useEffect(() => {
@@ -311,6 +383,62 @@ export const GameTable: React.FC<GameTableProps> = ({
     [game.myHand]
   );
 
+  const hasUnplayedTrisReady = Boolean(
+    isMyTurn &&
+      game.phase === 'REINFORCE' &&
+      (myPlayer?.reserveArmies ?? 0) === 0 &&
+      game.myHand.length < 5 &&
+      myHandHasTris
+  );
+
+  // Al termine dell'ultimo piazzamento (reserve > 0 -> 0) con tris disponibile, apri subito la conferma compatta
+  const prevReserveRef = useRef<number>(myPlayer?.reserveArmies ?? 0);
+  useEffect(() => {
+    const curReserve = myPlayer?.reserveArmies ?? 0;
+    const prevReserve = prevReserveRef.current;
+    prevReserveRef.current = curReserve;
+
+    if (
+      prevReserve > 0 &&
+      curReserve === 0 &&
+      isMyTurn &&
+      game.phase === 'REINFORCE' &&
+      game.myHand.length < 5 &&
+      myHandHasTris &&
+      openModal !== 'cards'
+    ) {
+      setConfirmSkipTrisOpen(true);
+    }
+  }, [myPlayer?.reserveArmies, isMyTurn, game.phase, game.myHand.length, myHandHasTris, openModal]);
+
+  // Chiudi la conferma salto tris se si esce dalla fase REINFORCE o non c'è più un tris
+  useEffect(() => {
+    if (!hasUnplayedTrisReady) {
+      setConfirmSkipTrisOpen(false);
+    }
+  }, [hasUnplayedTrisReady]);
+
+  const requestEndReinforce = useCallback(() => {
+    if (hasUnplayedTrisReady) {
+      setConfirmSkipTrisOpen(true);
+      return;
+    }
+    onAction({ type: 'END_REINFORCE' });
+  }, [hasUnplayedTrisReady, onAction]);
+
+  const activeStageIndex =
+    game.phase === 'REINFORCE'
+      ? 0
+      : game.phase === 'ATTACK' ||
+          game.phase === 'DEFENSE_CHOICE' ||
+          game.phase === 'CONQUEST_MOVE'
+        ? 1
+        : game.phase === 'FORTIFY'
+          ? 2
+          : -1;
+
+  const currentBotSpeed: BotSpeed = game.settings.botSpeed ?? room.settings.botSpeed ?? 'normal';
+
   // Controllo Blitz disabilitato se il difensore selezionato ha scelta manuale attiva (>=2 armate, umano, connesso)
   const targetDefenderManualChoice = useMemo(() => {
     if (!selectedTo) return false;
@@ -412,27 +540,56 @@ export const GameTable: React.FC<GameTableProps> = ({
           })}
         </div>
 
-        {/* Stato fase + Toggle personale autoMaxDefense + Debug/Esci */}
+        {/* Mini-stepper 3 fasi + Vocale + Difesa Auto + Impostazioni + Debug/Esci */}
         <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-          <div className="px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-            {isSimultaneousSetup ? (
-              <>
-                <span className="text-emerald-400 font-bold">Piazzamento Simultaneo</span>
-                <span className="text-slate-300">
-                  · Pronti {readyPlayersCount}/{game.players.length}
+          {game.phase === 'INITIAL_PLACEMENT' ? (
+            <div className="h-6 sm:h-7 px-2.5 rounded-xl bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-100 flex items-center gap-1.5">
+              <span className={isSimultaneousSetup ? 'text-emerald-400' : 'text-amber-400'}>
+                Piazzamento
+              </span>
+              {isSimultaneousSetup && (
+                <span className="text-slate-300 font-mono text-[10px]">
+                  {readyPlayersCount}/{game.players.length}
                 </span>
-              </>
-            ) : (
-              <>
-                <span className="text-amber-400 font-bold">{PHASE_LABELS[game.phase]}</span>
-                {activePlayer && game.phase !== 'GAME_OVER' && (
-                  <span className="hidden sm:inline text-slate-400">
-                    · {isMyTurn ? 'Tocca a TE' : activePlayer.name}
-                  </span>
-                )}
-              </>
-            )}
-          </div>
+              )}
+            </div>
+          ) : game.phase === 'GAME_OVER' ? (
+            <div className="h-6 sm:h-7 px-2.5 rounded-xl bg-amber-500/20 border border-amber-400/60 text-[11px] font-extrabold text-amber-300 flex items-center gap-1">
+              <Trophy className="w-3.5 h-3.5" /> Fine Partita
+            </div>
+          ) : (
+            <div
+              aria-label="Fasi del turno"
+              className="h-6 sm:h-7 px-1 rounded-xl bg-slate-950/90 border border-slate-700/80 flex items-center gap-0.5"
+            >
+              {TURN_STAGES.map((st, idx) => {
+                const isActive = idx === activeStageIndex;
+                const isDone = activeStageIndex > idx;
+                return (
+                  <React.Fragment key={st.key}>
+                    {idx > 0 && (
+                      <ChevronRight className="w-3 h-3 text-slate-600 shrink-0" />
+                    )}
+                    <span
+                      className={`h-5 px-1.5 sm:px-2 rounded-lg text-[10px] sm:text-[11px] leading-none inline-flex items-center gap-1 transition ${
+                        isActive
+                          ? isMyTurn
+                            ? 'bg-amber-500 text-slate-950 font-extrabold shadow-sm'
+                            : 'bg-sky-500/25 border border-sky-400/60 text-sky-200 font-bold'
+                          : isDone
+                            ? 'text-emerald-400/75 font-semibold'
+                            : 'text-slate-500 font-medium'
+                      }`}
+                    >
+                      {isDone && <Check className="w-2.5 h-2.5 shrink-0" />}
+                      <span className="hidden lg:inline">{st.labelFull}</span>
+                      <span className="lg:hidden">{st.labelShort}</span>
+                    </span>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          )}
 
           <VoiceControls variant="header" />
 
@@ -446,18 +603,31 @@ export const GameTable: React.FC<GameTableProps> = ({
                 })
               }
               title="Impostazione personale: difesa automatica col massimo dei dadi oppure scelta manuale (15s)"
-              className={`px-2.5 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
+              className={`px-2 sm:px-2.5 py-1 rounded-xl border text-xs font-bold flex items-center gap-1 transition ${
                 myPlayer.autoMaxDefense
                   ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
                   : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
               }`}
             >
               <Shield className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
+              <span className="hidden xl:inline">
                 {myPlayer.autoMaxDefense ? 'Difesa Auto' : 'Difesa Manuale'}
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setOpenModal('settings')}
+            title="Impostazioni banner battaglia e preferenze tavolo"
+            className={`p-1.5 rounded-xl border text-xs transition ${
+              openModal === 'settings'
+                ? 'bg-amber-500 border-amber-300 text-slate-950'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
 
           {debugEnabledInUrl && (
             <button
@@ -490,6 +660,7 @@ export const GameTable: React.FC<GameTableProps> = ({
         <MapBoard
           territories={game.territories}
           playerColorById={playerColorById}
+          playerSkinsById={effectiveSkinsByPlayerId}
           selectedTerritory={
             game.phase === 'CONQUEST_MOVE' && game.pendingConquest
               ? game.pendingConquest.from
@@ -501,6 +672,10 @@ export const GameTable: React.FC<GameTableProps> = ({
               : selectedTo
           }
           highlightedTargets={highlightedTargets}
+          deltaBubbles={mapDeltaBubbles}
+          territoryPulses={mapPulses}
+          activeAttackArrows={mapActiveArrows}
+          previewAttackArrow={previewAttackArrow}
           onTerritoryClick={handleTerritoryClick}
           debugMode={debugOpen}
           markerOverrides={markerOverrides}
@@ -516,10 +691,67 @@ export const GameTable: React.FC<GameTableProps> = ({
           </div>
         )}
 
-        {/* Arena 3D Animazione Dadi Lanciati (guidata esclusivamente da eventi DICE_ROLLED univoci) */}
+        {/* Controllo discreto "Avanti veloce" e velocità Bot (1x / 2x / ⚡) durante il turno di un Bot */}
+        {activePlayer?.isBot &&
+          !isSimultaneousSetup &&
+          game.phase !== 'GAME_OVER' &&
+          game.phase !== 'DEFENSE_CHOICE' && (
+            <div className="safe-right-dock absolute top-2 z-20 flex items-center gap-1 bg-slate-900/92 border border-sky-500/45 rounded-2xl p-1 shadow-xl backdrop-blur">
+              <button
+                type="button"
+                onClick={onFastForwardBot}
+                title="Completa subito il turno del Bot corrente (si ferma sempre su difesa manuale)"
+                className="px-2.5 py-1 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-extrabold flex items-center gap-1 transition"
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                <span>Veloce</span>
+              </button>
+
+              <div
+                className="flex items-center rounded-xl bg-slate-950/80 border border-slate-800 p-0.5"
+                title={
+                  isHost
+                    ? 'Velocità turni Bot (1x Normale · 2x Veloce · ⚡ Istantanea)'
+                    : 'Velocità turni Bot configurata dall’host'
+                }
+              >
+                {(
+                  [
+                    { value: 'normal', label: '1x' },
+                    { value: 'fast', label: '2x' },
+                    { value: 'instant', label: '⚡' },
+                  ] as const
+                ).map((opt) => {
+                  const active = currentBotSpeed === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onSetBotSpeed(opt.value)}
+                      className={`px-1.5 py-0.5 rounded-lg text-[10px] font-extrabold transition ${
+                        active
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                      } ${!isHost ? 'cursor-default' : ''}`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+        {/* Banner / Arena Dadi (compatto non invasivo di default, opzionale nelle impostazioni) */}
         <DiceOverlay
           batch={combatBatch}
           players={game.players}
+          myPlayerId={game.myPlayerId}
+          enabled={tablePrefs.diceBannerEnabled && !mutedBannerForMatch}
+          style={tablePrefs.diceBannerStyle}
+          showOpponentCombat={tablePrefs.showOpponentCombatBanner}
+          onMuteForMatch={() => setMutedBannerForMatch(true)}
           onRollingChange={setIsDiceRolling}
           onConsume={onConsumeCombatBatch}
         />
@@ -576,6 +808,12 @@ export const GameTable: React.FC<GameTableProps> = ({
             <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
               {game.myHand.length}
             </span>
+            {hasUnplayedTrisReady && (
+              <span
+                title="Hai un Tris disponibile!"
+                className="absolute -bottom-1 -left-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-amber-300 animate-ping"
+              />
+            )}
           </button>
 
           <button
@@ -618,7 +856,7 @@ export const GameTable: React.FC<GameTableProps> = ({
               game.myHand.length < 5 && (
                 <button
                   type="button"
-                  onClick={() => onAction({ type: 'END_REINFORCE' })}
+                  onClick={requestEndReinforce}
                   className="px-2.5 py-1.5 rounded-full bg-amber-500 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 shadow-lg"
                 >
                   <Swords className="w-3.5 h-3.5" /> Attacca
@@ -826,41 +1064,67 @@ export const GameTable: React.FC<GameTableProps> = ({
             {/* 2. FASE RINFORZO */}
             {game.phase === 'REINFORCE' && (
               <div className="pointer-events-auto bg-slate-900/95 border border-amber-400/50 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs">
+                {(myPlayer?.reserveArmies ?? 0) === 0 &&
+                game.myHand.length < 5 &&
+                myHandHasTris ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-amber-300">
-                      Armate da piazzare: {myPlayer?.reserveArmies ?? 0}
+                      🃏 Hai un Tris disponibile! Vuoi scambiarlo prima di attaccare?
                     </span>
-                    <span className="text-slate-400 ml-2">
-                      {selectedFrom
-                        ? `su ${TERRITORY_BY_ID[selectedFrom].name}`
-                        : '· Tocca un tuo territorio'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {myHandHasTris && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setOpenModal('cards')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-bold animate-pulse"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
                       >
                         <Sparkles className="w-3.5 h-3.5" /> Scambia Tris
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setQuickTapPlace((v) => !v)}
-                      className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
-                        quickTapPlace
-                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                          : 'bg-slate-800 border-slate-700 text-slate-300'
-                      }`}
-                    >
-                      1-Tap +1: {quickTapPlace ? 'ON' : 'OFF'}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={requestEndReinforce}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs"
+                      >
+                        <Swords className="w-3.5 h-3.5" /> Salta Tris → Attacca
+                      </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs">
+                      <span className="font-bold text-amber-300">
+                        Armate da piazzare: {myPlayer?.reserveArmies ?? 0}
+                      </span>
+                      <span className="text-slate-400 ml-2">
+                        {selectedFrom
+                          ? `su ${TERRITORY_BY_ID[selectedFrom].name}`
+                          : '· Tocca un tuo territorio'}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {myHandHasTris && (
+                        <button
+                          type="button"
+                          onClick={() => setOpenModal('cards')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-bold animate-pulse"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" /> Scambia Tris
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setQuickTapPlace((v) => !v)}
+                        className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold ${
+                          quickTapPlace
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        1-Tap +1: {quickTapPlace ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {selectedFrom && (myPlayer?.reserveArmies ?? 0) > 0 && game.myHand.length < 5 && (
                   <div className="flex items-center gap-2 pt-1">
@@ -1188,7 +1452,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           <button
             type="button"
             onClick={() => setOpenModal('cards')}
-            className={`px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
+            className={`relative px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 ${
               myHandHasTris && isMyTurn && game.phase === 'REINFORCE'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-300'
                 : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
@@ -1199,6 +1463,12 @@ export const GameTable: React.FC<GameTableProps> = ({
             <span className="px-1.5 py-0.2 rounded-full bg-slate-950 text-[11px] font-bold">
               {game.myHand.length}
             </span>
+            {hasUnplayedTrisReady && (
+              <span
+                title="Hai un Tris disponibile!"
+                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-amber-300 animate-ping"
+              />
+            )}
           </button>
 
           <button
@@ -1240,7 +1510,7 @@ export const GameTable: React.FC<GameTableProps> = ({
             game.myHand.length < 5 && (
               <button
                 type="button"
-                onClick={() => onAction({ type: 'END_REINFORCE' })}
+                onClick={requestEndReinforce}
                 className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5"
               >
                 <Swords className="w-4 h-4" /> Passa ad Attacco
@@ -1289,6 +1559,13 @@ export const GameTable: React.FC<GameTableProps> = ({
           onTradeTris={(cardIds) => {
             onAction({ type: 'TRADE_CARDS', cardIds });
           }}
+          onDiscardCard={(cardId) => {
+            onAction({ type: 'DISCARD_CARD', cardId });
+          }}
+          onSkipTris={() => {
+            setOpenModal(null);
+            onAction({ type: 'END_REINFORCE' });
+          }}
           onClose={() => setOpenModal(null)}
         />
       )}
@@ -1296,6 +1573,29 @@ export const GameTable: React.FC<GameTableProps> = ({
         <ContinentsModal game={game} onClose={() => setOpenModal(null)} />
       )}
       {openModal === 'log' && <LogModal game={game} onClose={() => setOpenModal(null)} />}
+      {openModal === 'settings' && (
+        <TableSettingsModal
+          prefs={tablePrefs}
+          mutedForThisMatch={mutedBannerForMatch}
+          onUpdatePrefs={updateTablePrefs}
+          onResetMatchMute={() => setMutedBannerForMatch(false)}
+          onClose={() => setOpenModal(null)}
+        />
+      )}
+
+      {confirmSkipTrisOpen && hasUnplayedTrisReady && (
+        <SkipTrisConfirmModal
+          onOpenCards={() => {
+            setConfirmSkipTrisOpen(false);
+            setOpenModal('cards');
+          }}
+          onConfirmAttack={() => {
+            setConfirmSkipTrisOpen(false);
+            onAction({ type: 'END_REINFORCE' });
+          }}
+          onClose={() => setConfirmSkipTrisOpen(false)}
+        />
+      )}
 
       {game.phase === 'GAME_OVER' && !hideGameOverModal && !isDiceRolling && (
         <GameOverModal

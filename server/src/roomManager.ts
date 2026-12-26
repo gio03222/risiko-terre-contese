@@ -8,7 +8,10 @@ import {
   chooseBotAction,
   createInitialGameState,
   createPlayerView,
+  validatePlayerSkin,
   type AckResult,
+  type BotDifficulty,
+  type BotSpeed,
   type ClientToServerEvents,
   type GameAction,
   type GameEvent,
@@ -16,8 +19,10 @@ import {
   type GameState,
   type LobbySeat,
   type PlayerColor,
+  type PlayerSkin,
   type RandomIntFn,
   type RoomPublicState,
+  type SeatSkinSummary,
   type ServerToClientEvents,
   type SessionCredentials,
 } from '@risiko/shared';
@@ -35,6 +40,8 @@ interface RoomInstance {
   status: 'LOBBY' | 'IN_GAME';
   hostSeatId: string;
   seats: InternalSeat[];
+  /** Skin salvate esclusivamente in RAM della stanza (separate dai tick game:state) */
+  skins: Map<string, PlayerSkin>;
   settings: GameSettings;
   game: GameState | null;
   defenseTimer: NodeJS.Timeout | null;
@@ -55,6 +62,14 @@ export const cryptoRng: RandomIntFn = (min: number, max: number): number => {
 function sanitizeName(raw: string): string {
   const cleaned = (raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 20);
   return cleaned || 'Generale';
+}
+
+/**
+ * Normalizza un nome giocatore per il confronto di univocità:
+ * trim, compressione spazi multipli interni e conversione in minuscolo (locale it-IT).
+ */
+export function normalizeName(name: string): string {
+  return (name ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('it-IT');
 }
 
 function normalizeRoomCode(raw: string): string {
@@ -124,6 +139,51 @@ export class RoomManager {
     return null;
   }
 
+  private isNameTakenInRoom(
+    room: RoomInstance,
+    candidateName: string,
+    excludeSeatId?: string
+  ): boolean {
+    const targetNorm = normalizeName(candidateName);
+    return room.seats.some(
+      (s) => s.seatId !== excludeSeatId && normalizeName(s.name) === targetNorm
+    );
+  }
+
+  private generateUniqueBotName(
+    room: RoomInstance,
+    color: PlayerColor,
+    excludeSeatId?: string
+  ): string {
+    const base = `Bot ${PLAYER_COLOR_META[color].name}`;
+    if (!this.isNameTakenInRoom(room, base, excludeSeatId)) {
+      return base;
+    }
+    for (let n = 2; n <= 99; n++) {
+      const candidate = `${base} ${n}`;
+      if (!this.isNameTakenInRoom(room, candidate, excludeSeatId)) {
+        return candidate;
+      }
+    }
+    return `${base} ${room.nextSeatSeq}`;
+  }
+
+  private summarizeSkin(skin?: PlayerSkin): SeatSkinSummary {
+    if (!skin || skin.kind === 'classic') return 'classic';
+    if (skin.kind === 'preset') return skin.presetId;
+    return 'custom';
+  }
+
+  private getRoomSkinsObject(room: RoomInstance): Record<string, PlayerSkin> {
+    const out: Record<string, PlayerSkin> = {};
+    for (const [seatId, skin] of room.skins.entries()) {
+      if (skin.kind !== 'classic') {
+        out[seatId] = skin;
+      }
+    }
+    return out;
+  }
+
   private toPublicRoom(room: RoomInstance): RoomPublicState {
     return {
       roomCode: room.roomCode,
@@ -135,6 +195,8 @@ export class RoomManager {
         name: s.name,
         color: s.color,
         isBot: s.isBot,
+        botDifficulty: s.isBot ? (s.botDifficulty ?? 'medium') : undefined,
+        skinSummary: this.summarizeSkin(room.skins.get(s.seatId)),
         isHost: s.seatId === room.hostSeatId,
         connected: s.connected,
         disconnectedAt: s.disconnectedAt,
@@ -162,7 +224,10 @@ export class RoomManager {
 
       if (events.length > 0) {
         const filteredEvents = events.map((ev) => {
-          if (ev.type === 'CARD_DRAWN' && ev.playerId !== seatId) {
+          if (
+            (ev.type === 'CARD_DRAWN' || ev.type === 'CARD_DISCARDED') &&
+            ev.playerId !== seatId
+          ) {
             return { ...ev, cardId: 'hidden' };
           }
           return ev;
@@ -198,6 +263,7 @@ export class RoomManager {
     if (!room.cleanupTimer) {
       room.cleanupTimer = setTimeout(() => {
         this.clearGameTimers(room);
+        room.skins.clear();
         this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
       }, ROOM_IDLE_CLEANUP_MS);
@@ -244,6 +310,8 @@ export class RoomManager {
     }
 
     // 2. Piazzamento iniziale simultaneo per tutti i Bot presenti
+    const speed: BotSpeed = game.settings.botSpeed ?? room.settings.botSpeed ?? 'normal';
+
     if (
       game.phase === 'INITIAL_PLACEMENT' &&
       game.settings.initialPlacementMode === 'simultaneous'
@@ -253,29 +321,53 @@ export class RoomManager {
         return p?.isBot && !p.eliminated && !p.initialPlacementDone;
       });
       if (pendingBotId) {
+        const simDelay = speed === 'instant' ? 15 : speed === 'fast' ? 60 : 120;
         room.botTimer = setTimeout(() => {
           if (!room.game || room.game.phase !== 'INITIAL_PLACEMENT') return;
+          if (speed === 'instant') {
+            this.executeBotBurst(room);
+            return;
+          }
           const act = chooseBotAction(room.game, pendingBotId);
           if (act) {
             this.executeInternalAction(room, pendingBotId, act);
           }
-        }, 120);
+        }, simDelay);
       }
       return;
     }
 
-    // 3. Turno automatico del Bot AI
+    // 3. Turno automatico del Bot AI (rispetta botSpeed e si ferma sempre su DEFENSE_CHOICE)
     const activePlayer = game.players[game.currentTurnPlayerId];
     if (activePlayer?.isBot && !activePlayer.eliminated) {
+      if (speed === 'instant') {
+        room.botTimer = setTimeout(() => {
+          this.executeBotBurst(room);
+        }, 15);
+        return;
+      }
+
       const delayMs =
-        game.phase === 'INITIAL_PLACEMENT'
-          ? 160
-          : game.phase === 'ATTACK'
-            ? 2300
-            : 450;
+        speed === 'fast'
+          ? game.phase === 'INITIAL_PLACEMENT'
+            ? 80
+            : game.phase === 'ATTACK'
+              ? 200
+              : 160
+          : game.phase === 'INITIAL_PLACEMENT'
+            ? 160
+            : game.phase === 'ATTACK'
+              ? 2300
+              : 450;
 
       room.botTimer = setTimeout(() => {
-        if (!room.game || room.game.phase === 'GAME_OVER') return;
+        if (
+          !room.game ||
+          room.game.phase === 'GAME_OVER' ||
+          room.game.phase === 'DEFENSE_CHOICE'
+        ) {
+          return;
+        }
         const botId = room.game.currentTurnPlayerId;
         const botAction = chooseBotAction(room.game, botId);
         if (botAction) {
@@ -283,6 +375,95 @@ export class RoomManager {
         }
       }, delayMs);
     }
+  }
+
+  /**
+   * Esegue in sequenza immediata le azioni del Bot corrente (per botSpeed === 'instant' o game:fastForwardBot),
+   * fermandosi SEMPRE immediatamente se si entra in DEFENSE_CHOICE (difesa manuale giocatore umano),
+   * se la partita termina, o se il turno passa a un altro giocatore.
+   */
+  private executeBotBurst(room: RoomInstance): AckResult<true> {
+    if (room.botTimer) {
+      clearTimeout(room.botTimer);
+      room.botTimer = null;
+    }
+
+    const game = room.game;
+    if (!game || game.phase === 'GAME_OVER') {
+      return { ok: false, error: 'La partita non è attiva.' };
+    }
+    if (game.phase === 'DEFENSE_CHOICE') {
+      return {
+        ok: false,
+        error: 'In attesa che il difensore umano scelga i dadi di difesa.',
+      };
+    }
+
+    const accumulatedEvents: GameEvent[] = [];
+
+    // Caso piazzamento iniziale simultaneo: completa subito tutti i bot
+    if (
+      game.phase === 'INITIAL_PLACEMENT' &&
+      game.settings.initialPlacementMode === 'simultaneous'
+    ) {
+      let safety = 0;
+      while (
+        room.game &&
+        room.game.phase === 'INITIAL_PLACEMENT' &&
+        safety < 300
+      ) {
+        safety++;
+        const nextBotId = room.game.turnOrder.find((pid) => {
+          const p = room.game!.players[pid];
+          return p?.isBot && !p.eliminated && !p.initialPlacementDone;
+        });
+        if (!nextBotId) break;
+        const act = chooseBotAction(room.game, nextBotId);
+        if (!act) break;
+        const res = applyAction(room.game, nextBotId, act, cryptoRng, Date.now());
+        if (!res.ok) break;
+        room.game = res.state;
+        accumulatedEvents.push(...res.events);
+      }
+
+      this.broadcastRoomState(room);
+      this.broadcastGameStateAndEvents(room, accumulatedEvents);
+      this.scheduleGameTimers(room);
+      return { ok: true, data: true };
+    }
+
+    const botId = game.currentTurnPlayerId;
+    const botPlayer = game.players[botId];
+    if (!botPlayer || !botPlayer.isBot || botPlayer.eliminated) {
+      return { ok: false, error: 'Non è attualmente il turno di un Bot.' };
+    }
+
+    let safety = 0;
+    while (
+      room.game &&
+      room.game.phase !== 'GAME_OVER' &&
+      room.game.phase !== 'DEFENSE_CHOICE' &&
+      room.game.currentTurnPlayerId === botId &&
+      safety < 300
+    ) {
+      safety++;
+      const act = chooseBotAction(room.game, botId);
+      if (!act) break;
+      const res = applyAction(room.game, botId, act, cryptoRng, Date.now());
+      if (!res.ok) break;
+      room.game = res.state;
+      accumulatedEvents.push(...res.events);
+
+      // Vincolo fondamentale: se l'attacco del Bot richiede scelta manuale difesa umana, fermati subito!
+      if (room.game.phase === 'DEFENSE_CHOICE') {
+        break;
+      }
+    }
+
+    this.broadcastRoomState(room);
+    this.broadcastGameStateAndEvents(room, accumulatedEvents);
+    this.scheduleGameTimers(room);
+    return { ok: true, data: true };
   }
 
   private executeInternalAction(
@@ -355,10 +536,12 @@ export class RoomManager {
 
     if (explicitLeave && room.status === 'LOBBY') {
       room.seats = room.seats.filter((s) => s.seatId !== seat.seatId);
+      room.skins.delete(seat.seatId);
       const remainingHumans = room.seats.filter((s) => !s.isBot);
       if (remainingHumans.length === 0) {
         this.clearGameTimers(room);
         if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
+        room.skins.clear();
         this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
         return;
@@ -366,6 +549,10 @@ export class RoomManager {
       if (room.hostSeatId === seat.seatId) {
         room.hostSeatId = remainingHumans[0].seatId;
       }
+      this.io.to(room.roomCode).emit('room:skinUpdated', {
+        seatId: seat.seatId,
+        skin: { kind: 'classic' },
+      });
       this.broadcastRoomState(room);
       return;
     }
@@ -421,6 +608,7 @@ export class RoomManager {
         status: 'LOBBY',
         hostSeatId: seatId,
         seats: [hostSeat],
+        skins: new Map(),
         settings: { ...DEFAULT_GAME_SETTINGS },
         game: null,
         defenseTimer: null,
@@ -433,6 +621,7 @@ export class RoomManager {
       this.rooms.set(roomCode, room);
       this.bindSocketToSeat(socket, room, hostSeat);
       this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
+      socket.emit('room:skins', {});
 
       const creds: SessionCredentials = { roomCode, seatId, sessionToken };
       ack({
@@ -460,6 +649,12 @@ export class RoomManager {
         return;
       }
 
+      const playerName = sanitizeName(name);
+      if (this.isNameTakenInRoom(room, playerName)) {
+        ack({ ok: false, code: 'NAME_TAKEN', error: 'Nome già in uso' });
+        return;
+      }
+
       const color = this.pickAvailableColor(room);
       if (!color) {
         ack({ ok: false, error: 'Nessun colore disponibile.' });
@@ -470,7 +665,7 @@ export class RoomManager {
       const sessionToken = crypto.randomUUID();
       const newSeat: InternalSeat = {
         seatId,
-        name: sanitizeName(name),
+        name: playerName,
         color,
         isBot: false,
         isHost: false,
@@ -482,6 +677,7 @@ export class RoomManager {
       room.seats.push(newSeat);
       this.bindSocketToSeat(socket, room, newSeat);
       this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
+      socket.emit('room:skins', this.getRoomSkinsObject(room));
       this.broadcastRoomState(room);
 
       ack({
@@ -510,6 +706,7 @@ export class RoomManager {
 
       this.bindSocketToSeat(socket, room, seat);
       this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
+      socket.emit('room:skins', this.getRoomSkinsObject(room));
       this.broadcastRoomState(room);
       if (room.game) {
         this.broadcastGameStateAndEvents(room);
@@ -547,7 +744,7 @@ export class RoomManager {
         // Se il colore è occupato da un Bot e a chiederlo è un umano, scambiali comodamente!
         if (occupied.isBot) {
           occupied.color = seat.color;
-          occupied.name = `Bot ${PLAYER_COLOR_META[occupied.color].name}`;
+          occupied.name = this.generateUniqueBotName(room, occupied.color, occupied.seatId);
           seat.color = color;
           this.broadcastRoomState(room);
           return ack({ ok: true, data: true });
@@ -559,11 +756,55 @@ export class RoomManager {
       ack({ ok: true, data: true });
     });
 
+    socket.on('lobby:setSkin', (payload, ack) => {
+      const ctx = this.getSocketContext(socket);
+      if (!ctx) return ack({ ok: false, error: 'Non sei in una stanza.' });
+      const { room, seat } = ctx;
+      if (room.status !== 'LOBBY') {
+        return ack({ ok: false, error: 'Puoi cambiare skin solo nella lobby prima della partita.' });
+      }
+
+      let targetSeatId = seat.seatId;
+      if (payload?.targetSeatId && payload.targetSeatId !== seat.seatId) {
+        if (room.hostSeatId !== seat.seatId) {
+          return ack({ ok: false, error: 'Solo l’host può assegnare skin ai Bot.' });
+        }
+        const botTarget = room.seats.find((s) => s.seatId === payload.targetSeatId && s.isBot);
+        if (!botTarget) {
+          return ack({ ok: false, error: 'Posto Bot non trovato.' });
+        }
+        targetSeatId = botTarget.seatId;
+      }
+
+      const validated = validatePlayerSkin(payload?.skin);
+      if (!validated.ok) {
+        return ack({ ok: false, error: validated.error });
+      }
+
+      if (validated.skin.kind === 'classic') {
+        room.skins.delete(targetSeatId);
+      } else {
+        room.skins.set(targetSeatId, validated.skin);
+      }
+
+      // Propaga con evento dedicato separato dai tick dei dadi
+      this.io.to(room.roomCode).emit('room:skinUpdated', {
+        seatId: targetSeatId,
+        skin: validated.skin,
+      });
+      this.broadcastRoomState(room);
+      ack({ ok: true, data: true });
+    });
+
     socket.on('lobby:setName', ({ name }, ack) => {
       const ctx = this.getSocketContext(socket);
       if (!ctx) return ack({ ok: false, error: 'Non sei in una stanza.' });
       const { room, seat } = ctx;
-      seat.name = sanitizeName(name);
+      const nextName = sanitizeName(name);
+      if (this.isNameTakenInRoom(room, nextName, seat.seatId)) {
+        return ack({ ok: false, code: 'NAME_TAKEN', error: 'Nome già in uso' });
+      }
+      seat.name = nextName;
       if (room.game?.players[seat.seatId]) {
         room.game.players[seat.seatId].name = seat.name;
         this.broadcastGameStateAndEvents(room);
@@ -611,15 +852,43 @@ export class RoomManager {
 
       const botSeat: InternalSeat = {
         seatId: `bot_${room.nextSeatSeq++}`,
-        name: `Bot ${PLAYER_COLOR_META[color].name}`,
+        name: this.generateUniqueBotName(room, color),
         color,
         isBot: true,
+        botDifficulty: 'medium',
         isHost: false,
         connected: true,
         autoMaxDefense: true,
         sessionToken: '',
       };
       room.seats.push(botSeat);
+      this.broadcastRoomState(room);
+      ack({ ok: true, data: true });
+    });
+
+    socket.on('lobby:setBotDifficulty', ({ seatId, difficulty }, ack) => {
+      const ctx = this.getSocketContext(socket);
+      if (!ctx) return ack({ ok: false, error: 'Non sei in una stanza.' });
+      const { room, seat } = ctx;
+      if (room.hostSeatId !== seat.seatId) {
+        return ack({
+          ok: false,
+          error: 'Solo il creatore della stanza può modificare la difficoltà dei Bot.',
+        });
+      }
+      if (room.status !== 'LOBBY') {
+        return ack({ ok: false, error: 'La partita è già iniziata.' });
+      }
+      const validDifficulties: readonly BotDifficulty[] = ['easy', 'medium', 'hard'];
+      if (!validDifficulties.includes(difficulty)) {
+        return ack({ ok: false, error: 'Livello di difficoltà non valido.' });
+      }
+      const target = room.seats.find((s) => s.seatId === seatId && s.isBot);
+      if (!target) {
+        return ack({ ok: false, error: 'Bot non trovato nella stanza.' });
+      }
+
+      target.botDifficulty = difficulty;
       this.broadcastRoomState(room);
       ack({ ok: true, data: true });
     });
@@ -643,6 +912,11 @@ export class RoomManager {
       }
 
       room.seats = room.seats.filter((s) => s.seatId !== seatId);
+      room.skins.delete(seatId);
+      this.io.to(room.roomCode).emit('room:skinUpdated', {
+        seatId,
+        skin: { kind: 'classic' },
+      });
       this.comms.handleParticipantLeft(room.roomCode, seatId);
 
       // Notifica eventuale socket umano rimosso
@@ -666,19 +940,50 @@ export class RoomManager {
       if (room.hostSeatId !== seat.seatId) {
         return ack({ ok: false, error: 'Solo il creatore della stanza può modificare le regole.' });
       }
-      if (room.status !== 'LOBBY') {
+
+      const validBotSpeeds: readonly BotSpeed[] = ['normal', 'fast', 'instant'];
+      if (patch.botSpeed && validBotSpeeds.includes(patch.botSpeed)) {
+        room.settings.botSpeed = patch.botSpeed;
+        if (room.game) {
+          room.game.settings.botSpeed = patch.botSpeed;
+        }
+      }
+
+      const hasLobbyOnlyFields =
+        typeof patch.minThreeReinforcement === 'boolean' ||
+        patch.initialPlacementMode !== undefined ||
+        typeof patch.skipFirstTurnReinforce === 'boolean' ||
+        typeof patch.allowDiscardCards === 'boolean';
+
+      if (hasLobbyOnlyFields && room.status !== 'LOBBY') {
         return ack({ ok: false, error: 'La partita è già iniziata.' });
       }
-      if (typeof patch.minThreeReinforcement === 'boolean') {
-        room.settings.minThreeReinforcement = patch.minThreeReinforcement;
+
+      if (room.status === 'LOBBY') {
+        if (typeof patch.minThreeReinforcement === 'boolean') {
+          room.settings.minThreeReinforcement = patch.minThreeReinforcement;
+        }
+        if (
+          patch.initialPlacementMode === 'turns' ||
+          patch.initialPlacementMode === 'simultaneous'
+        ) {
+          room.settings.initialPlacementMode = patch.initialPlacementMode;
+        }
+        if (typeof patch.skipFirstTurnReinforce === 'boolean') {
+          room.settings.skipFirstTurnReinforce = patch.skipFirstTurnReinforce;
+        }
+        if (typeof patch.allowDiscardCards === 'boolean') {
+          room.settings.allowDiscardCards = patch.allowDiscardCards;
+        }
       }
-      if (
-        patch.initialPlacementMode === 'turns' ||
-        patch.initialPlacementMode === 'simultaneous'
-      ) {
-        room.settings.initialPlacementMode = patch.initialPlacementMode;
-      }
+
       this.broadcastRoomState(room);
+      if (room.game) {
+        this.broadcastGameStateAndEvents(room);
+        if (room.game.phase !== 'DEFENSE_CHOICE') {
+          this.scheduleGameTimers(room);
+        }
+      }
       ack({ ok: true, data: true });
     });
 
@@ -705,6 +1010,7 @@ export class RoomManager {
           name: s.name,
           color: s.color,
           isBot: s.isBot,
+          botDifficulty: s.botDifficulty,
           connected: s.connected,
           autoMaxDefense: s.autoMaxDefense,
         })),
@@ -740,6 +1046,16 @@ export class RoomManager {
       ack(this.executeInternalAction(room, seat.seatId, action));
     });
 
+    socket.on('game:fastForwardBot', (ack) => {
+      const ctx = this.getSocketContext(socket);
+      if (!ctx) {
+        ack?.({ ok: false, error: 'Non sei in una stanza.' });
+        return;
+      }
+      const res = this.executeBotBurst(ctx.room);
+      ack?.(res);
+    });
+
     socket.on('host:botTakeover', ({ seatId }, ack) => {
       const ctx = this.getSocketContext(socket);
       if (!ctx) return ack({ ok: false, error: 'Non sei in una stanza.' });
@@ -756,12 +1072,14 @@ export class RoomManager {
       }
 
       targetSeat.isBot = true;
+      targetSeat.botDifficulty = 'medium';
       targetSeat.connected = true;
       targetSeat.sessionToken = '';
       targetSeat.name = `${targetSeat.name} (Bot)`;
       this.comms.handleParticipantLeft(room.roomCode, seatId);
       if (room.game?.players[seatId]) {
         room.game.players[seatId].isBot = true;
+        room.game.players[seatId].botDifficulty = 'medium';
         room.game.players[seatId].connected = true;
         room.game.players[seatId].name = targetSeat.name;
       }

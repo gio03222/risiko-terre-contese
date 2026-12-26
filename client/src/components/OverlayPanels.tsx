@@ -7,8 +7,13 @@ import {
   Globe,
   Layers,
   ScrollText,
+  Settings,
+  Shield,
+  SkipForward,
   Sparkles,
+  Swords,
   Target,
+  Trash2,
   Trophy,
   X,
 } from 'lucide-react';
@@ -22,6 +27,7 @@ import {
   type PlayerGameView,
   type TerritoryId,
 } from '@risiko/shared';
+import type { TablePreferences } from '../lib/tablePrefs';
 import { CardSymbolIcon, TerritorySilhouette } from './Icons';
 
 /** Hook comune per chiudere qualsiasi modale informativo con il tasto Escape */
@@ -216,11 +222,23 @@ export const ObjectiveModal: React.FC<{
 export const CardsModal: React.FC<{
   game: PlayerGameView;
   onTradeTris: (cardIds: [string, string, string]) => void;
+  onDiscardCard?: (cardId: string) => void;
+  onSkipTris?: () => void;
   onClose: () => void;
-}> = ({ game, onTradeTris, onClose }) => {
+}> = ({ game, onTradeTris, onDiscardCard, onSkipTris, onClose }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDiscardCard, setConfirmDiscardCard] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
 
-  useEscapeToClose(onClose);
+  useEscapeToClose(() => {
+    if (confirmDiscardCard) {
+      setConfirmDiscardCard(null);
+    } else {
+      onClose();
+    }
+  });
 
   const ownedSet = useMemo(() => {
     const s = new Set<TerritoryId>();
@@ -245,6 +263,15 @@ export const CardsModal: React.FC<{
 
   const canTradeNow =
     game.myPlayerId === game.currentTurnPlayerId && game.phase === 'REINFORCE';
+  const myPlayer = game.players.find((p) => p.id === game.myPlayerId);
+  const canDiscardNow = Boolean(canTradeNow && game.settings.allowDiscardCards && onDiscardCard);
+  const canSkipTrisNow = Boolean(
+    canTradeNow &&
+      (myPlayer?.reserveArmies ?? 0) === 0 &&
+      game.myHand.length < 5 &&
+      validCombinations.length > 0 &&
+      onSkipTris
+  );
 
   const toggleCard = (id: string) => {
     setSelectedIds((prev) => {
@@ -305,21 +332,64 @@ export const CardsModal: React.FC<{
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {game.myHand.map((card) => {
                 const isSelected = selectedIds.includes(card.id);
+                const isJoker = card.territoryId === null;
+                const ownerId = card.territoryId
+                  ? game.territories[card.territoryId]?.ownerId
+                  : undefined;
+                const ownerPlayer = ownerId
+                  ? game.players.find((p) => p.id === ownerId)
+                  : undefined;
+                const ownerMeta = ownerPlayer ? PLAYER_COLOR_META[ownerPlayer.color] : undefined;
                 const isOwned = Boolean(card.territoryId && ownedSet.has(card.territoryId));
+
                 return (
-                  <button
+                  <div
                     key={card.id}
-                    type="button"
                     onClick={() => toggleCard(card.id)}
-                    className={`p-2.5 rounded-2xl border text-left transition flex flex-col justify-between ${
-                      isSelected
-                        ? 'bg-amber-500/15 border-amber-400 ring-2 ring-amber-400/50 -translate-y-0.5'
-                        : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleCard(card.id);
+                      }
+                    }}
+                    style={
+                      isJoker
+                        ? undefined
+                        : ownerMeta
+                          ? {
+                              borderColor: isSelected ? '#fbbf24' : ownerMeta.hex,
+                              backgroundColor: isSelected
+                                ? 'rgba(245, 158, 11, 0.16)'
+                                : `${ownerMeta.hex}1c`,
+                            }
+                          : undefined
+                    }
+                    className={`relative p-2.5 rounded-2xl border-2 text-left transition flex flex-col justify-between cursor-pointer ${
+                      isJoker
+                        ? isSelected
+                          ? 'bg-amber-500/20 border-amber-300 ring-2 ring-amber-400/60 -translate-y-0.5'
+                          : 'bg-amber-500/10 border-amber-400/60 hover:border-amber-300'
+                        : isSelected
+                          ? 'ring-2 ring-amber-400/60 -translate-y-0.5'
+                          : 'bg-slate-950/80 border-slate-700 hover:brightness-110'
                     }`}
                   >
+                    {/* Badge +2 ben visibile se il territorio è attualmente tuo */}
+                    {isOwned && (
+                      <span
+                        title="Possiedi questo territorio: +2 armate bonus nel Tris"
+                        className="absolute -top-2 -right-1.5 z-10 px-2 py-0.5 rounded-full bg-emerald-400 text-slate-950 text-[11px] font-extrabold shadow-md border border-emerald-200"
+                      >
+                        +2
+                      </span>
+                    )}
+
                     <TerritorySilhouette
                       territoryId={card.territoryId}
                       symbol={card.symbol}
+                      ownerColorHex={ownerMeta?.mapFill ?? ownerMeta?.hex}
                       className="w-full h-20 sm:h-24 mb-2"
                     />
                     <div>
@@ -327,24 +397,80 @@ export const CardsModal: React.FC<{
                         <span className="font-bold text-xs text-white truncate">{card.name}</span>
                         {isSelected && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                       </div>
-                      <div className="mt-1 flex items-center justify-between">
-                        <span className="text-[10px] text-slate-400">
+                      <div className="mt-1 flex items-center justify-between gap-1">
+                        <span className="text-[10px] text-slate-300 truncate">
                           {SYMBOL_NAMES_IT[card.symbol]}
                         </span>
-                        <CardSymbolIcon symbol={card.symbol} className="w-5 h-5" />
+                        <CardSymbolIcon symbol={card.symbol} className="w-5 h-5 shrink-0" />
                       </div>
-                      {isOwned && (
-                        <div className="mt-1.5 text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-1.5 py-0.5 inline-block">
-                          ★ Posseduto (+2)
-                        </div>
-                      )}
+                      <div className="mt-1.5 flex items-center justify-between gap-1 min-h-[20px]">
+                        {isJoker ? (
+                          <span className="text-[10px] font-bold text-amber-300">★ Jolly</span>
+                        ) : ownerPlayer && ownerMeta ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-200 min-w-0 truncate">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-white/60 shrink-0"
+                              style={{ backgroundColor: ownerMeta.hex }}
+                            />
+                            <span className="truncate">
+                              {isOwned ? 'Tuo' : ownerPlayer.name}
+                            </span>
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        {canDiscardNow && (
+                          <button
+                            type="button"
+                            title="Scarta questa carta negli scarti"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDiscardCard({ id: card.id, name: card.name });
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[10px] font-bold transition shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" /> Scarta
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
           )}
         </div>
+
+        {/* Conferma esplicita prima di scartare una carta */}
+        {confirmDiscardCard && (
+          <div className="shrink-0 px-4 py-2.5 bg-rose-950/90 border-t border-rose-500/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-rose-100">
+              Sei sicuro di voler scartare <b>{confirmDiscardCard.name}</b>? Finirà nel mazzo
+              scarti.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardCard(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cid = confirmDiscardCard.id;
+                  setSelectedIds((prev) => prev.filter((id) => id !== cid));
+                  setConfirmDiscardCard(null);
+                  onDiscardCard?.(cid);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs"
+              >
+                Conferma Scarto
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Footer selezione e scambio */}
         <div className="modal-footer px-5 py-3 bg-slate-950/80 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
@@ -377,19 +503,30 @@ export const CardsModal: React.FC<{
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={!canTradeNow || !currentEval?.valid}
-            onClick={() => {
-              if (selectedIds.length === 3 && currentEval?.valid) {
-                onTradeTris(selectedIds as [string, string, string]);
-                setSelectedIds([]);
-              }
-            }}
-            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 text-slate-950 font-extrabold text-xs transition shrink-0"
-          >
-            {canTradeNow ? 'Scambia Tris' : 'Scambiabile in fase Rinforzo'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canSkipTrisNow && (
+              <button
+                type="button"
+                onClick={onSkipTris}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-sky-200 font-bold text-xs transition"
+              >
+                <SkipForward className="w-3.5 h-3.5" /> Salta Tris → Attacca
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canTradeNow || !currentEval?.valid}
+              onClick={() => {
+                if (selectedIds.length === 3 && currentEval?.valid) {
+                  onTradeTris(selectedIds as [string, string, string]);
+                  setSelectedIds([]);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 text-slate-950 font-extrabold text-xs transition"
+            >
+              {canTradeNow ? 'Scambia Tris' : 'Scambiabile in fase Rinforzo'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -656,6 +793,229 @@ export const GameOverModal: React.FC<{
               Torna alla Lobby (Rivincita)
             </button>
           )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- 6. IMPOSTAZIONI PERSONALI TAVOLO (LOCALSTORAGE) ---------------- */
+export const TableSettingsModal: React.FC<{
+  prefs: TablePreferences;
+  mutedForThisMatch: boolean;
+  onUpdatePrefs: (patch: Partial<TablePreferences>) => void;
+  onResetMatchMute: () => void;
+  onClose: () => void;
+}> = ({ prefs, mutedForThisMatch, onUpdatePrefs, onResetMatchMute, onClose }) => {
+  useEscapeToClose(onClose);
+
+  const effectiveBannerOn = prefs.diceBannerEnabled && !mutedForThisMatch;
+
+  return (
+    <div onClick={onClose} className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Impostazioni Tavolo"
+        className="modal-card w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base truncate">
+            <Settings className="w-5 h-5 text-amber-400 shrink-0" />
+            <span className="truncate">Impostazioni Tavolo</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Chiudi impostazioni"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="modal-body modal-body-pad thin-scroll p-4 space-y-3">
+          {/* Toggle Banner battaglia / dadi */}
+          <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-white">Banner battaglia / dadi</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {mutedForThisMatch
+                  ? 'Disattivato per questa partita. Riattivalo qui quando vuoi.'
+                  : effectiveBannerOn
+                    ? 'Attivo: mostra il riepilogo dei lanci dadi.'
+                    : 'Spento: nessun banner sui lanci dadi, solo aggiornamenti sulla mappa.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (effectiveBannerOn) {
+                  onUpdatePrefs({ diceBannerEnabled: false });
+                } else {
+                  onResetMatchMute();
+                  onUpdatePrefs({ diceBannerEnabled: true });
+                }
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition ${
+                effectiveBannerOn
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              {effectiveBannerOn ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {/* Stile banner: Compatto (default) vs Esteso */}
+          <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-white">Stile banner dadi</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Compatto lascia libera la mappa; Esteso apre il popup 3D classico.
+              </p>
+            </div>
+            <div className="flex rounded-xl bg-slate-900 p-0.5 border border-slate-800 shrink-0">
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ diceBannerStyle: 'compact' })}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                  prefs.diceBannerStyle === 'compact'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Compatto
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ diceBannerStyle: 'full' })}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+                  prefs.diceBannerStyle === 'full'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Esteso
+              </button>
+            </div>
+          </div>
+
+          {/* Toggle combattimenti avversari */}
+          <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-white">Banner combattimenti avversari</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Se OFF, non appare alcun banner quando combattono altri giocatori/bot.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePrefs({
+                  showOpponentCombatBanner: !prefs.showOpponentCombatBanner,
+                })
+              }
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition ${
+                prefs.showOpponentCombatBanner
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              {prefs.showOpponentCombatBanner ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          {/* Toggle skin personalizzate altrui */}
+          <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-white">Mostra skin personalizzate altrui</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Se OFF, i territori degli altri giocatori usano i colori piatti classici.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePrefs({
+                  showOpponentSkins: !prefs.showOpponentSkins,
+                })
+              }
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition ${
+                prefs.showOpponentSkins
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              {prefs.showOpponentSkins ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 flex items-start gap-2">
+            <Shield className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <span>
+              Il popup interattivo per scegliere i dadi di difesa (quando Difesa Auto è disattivo)
+              compare sempre se vieni attaccato.
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- 7. CONFERMA SALTO TRIS DISPONIBILE ---------------- */
+export const SkipTrisConfirmModal: React.FC<{
+  onOpenCards: () => void;
+  onConfirmAttack: () => void;
+  onClose: () => void;
+}> = ({ onOpenCards, onConfirmAttack, onClose }) => {
+  useEscapeToClose(onClose);
+
+  return (
+    <div onClick={onClose} className="modal-backdrop z-50 bg-slate-950/75 backdrop-blur-sm">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tris di carte disponibile"
+        className="modal-card w-full max-w-sm bg-slate-900 border-2 border-amber-400/70 rounded-3xl shadow-2xl"
+      >
+        <div className="modal-header px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-amber-300 text-sm">
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>Tris disponibile!</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Chiudi avviso tris"
+            className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="modal-body modal-body-pad p-4 text-xs sm:text-sm text-slate-200 leading-relaxed">
+          Hai un tris di carte disponibile! Vuoi passare all&apos;Attacco senza giocarlo?
+        </div>
+
+        <div className="modal-footer px-4 py-3 bg-slate-950/80 border-t border-slate-800 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onOpenCards}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition"
+          >
+            <Layers className="w-3.5 h-3.5" /> Apri Carte
+          </button>
+          <button
+            type="button"
+            onClick={onConfirmAttack}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs transition"
+          >
+            <Swords className="w-3.5 h-3.5" /> Passa ad Attacco
+          </button>
         </div>
       </div>
     </div>

@@ -10,7 +10,7 @@ import { RoomManager } from './roomManager.js';
 import { resolveIceServers } from './comms.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || 3001;
 const ALLOWED_ORIGIN: boolean | string | string[] = process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
   : true;
@@ -21,6 +21,7 @@ app.use(express.json());
 
 const httpServer = http.createServer(app);
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
+  maxHttpBufferSize: 1_000_000, // 1 MB per consentire upload Data URL skin compresse (<= 350 KB)
   cors: {
     origin: ALLOWED_ORIGIN,
     methods: ['GET', 'POST'],

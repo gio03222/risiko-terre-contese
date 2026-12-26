@@ -1,16 +1,23 @@
 import type {
+  BotDifficulty,
   GameAction,
   GameEvent,
   GameSettings,
   PlayerColor,
+  PlayerSkin,
+  PresetSkinId,
 } from './types.js';
 import type { PlayerGameView } from './view.js';
+
+export type SeatSkinSummary = 'classic' | PresetSkinId | 'custom';
 
 export interface LobbySeat {
   seatId: string;
   name: string;
   color: PlayerColor;
   isBot: boolean;
+  botDifficulty?: BotDifficulty;
+  skinSummary?: SeatSkinSummary;
   isHost: boolean;
   connected: boolean;
   disconnectedAt?: number;
@@ -33,7 +40,7 @@ export interface SessionCredentials {
 
 export type AckResult<T = true> =
   | { ok: true; data: T }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: string };
 
 export interface ClientToServerEvents {
   'room:create': (
@@ -57,6 +64,10 @@ export interface ClientToServerEvents {
     payload: { color: PlayerColor },
     ack: (res: AckResult<true>) => void
   ) => void;
+  'lobby:setSkin': (
+    payload: { skin: PlayerSkin; targetSeatId?: string },
+    ack: (res: AckResult<true>) => void
+  ) => void;
   'lobby:setName': (
     payload: { name: string },
     ack: (res: AckResult<true>) => void
@@ -66,6 +77,10 @@ export interface ClientToServerEvents {
     ack: (res: AckResult<true>) => void
   ) => void;
   'lobby:addBot': (ack: (res: AckResult<true>) => void) => void;
+  'lobby:setBotDifficulty': (
+    payload: { seatId: string; difficulty: BotDifficulty },
+    ack: (res: AckResult<true>) => void
+  ) => void;
   'lobby:removeSeat': (
     payload: { seatId: string },
     ack: (res: AckResult<true>) => void
@@ -77,6 +92,7 @@ export interface ClientToServerEvents {
   'lobby:start': (ack: (res: AckResult<true>) => void) => void;
   'lobby:backToLobby': (ack: (res: AckResult<true>) => void) => void;
   'game:action': (action: GameAction, ack: (res: AckResult<true>) => void) => void;
+  'game:fastForwardBot': (ack?: (res: AckResult<true>) => void) => void;
   'host:botTakeover': (
     payload: { seatId: string },
     ack: (res: AckResult<true>) => void
@@ -85,6 +101,8 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   'room:state': (room: RoomPublicState) => void;
+  'room:skins': (skins: Record<string, PlayerSkin>) => void;
+  'room:skinUpdated': (payload: { seatId: string; skin: PlayerSkin }) => void;
   'game:state': (view: PlayerGameView) => void;
   'game:events': (events: GameEvent[]) => void;
   'room:kicked': (reason: string) => void;

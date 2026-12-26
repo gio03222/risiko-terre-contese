@@ -112,17 +112,142 @@ export interface ObjectiveDef {
 
 export type InitialPlacementMode = 'turns' | 'simultaneous';
 
+export type BotDifficulty = 'easy' | 'medium' | 'hard';
+
+export type BotSpeed = 'normal' | 'fast' | 'instant';
+
+export type PresetSkinId =
+  | 'camo_forest'
+  | 'camo_desert'
+  | 'carbon'
+  | 'obsidian_magma'
+  | 'nebula';
+
+export const PRESET_SKIN_IDS: readonly PresetSkinId[] = [
+  'camo_forest',
+  'camo_desert',
+  'carbon',
+  'obsidian_magma',
+  'nebula',
+] as const;
+
+export const PRESET_SKIN_LABELS: Record<PresetSkinId, string> = {
+  camo_forest: 'Mimetica Bosco',
+  camo_desert: 'Mimetica Deserto',
+  carbon: 'Carbonio',
+  obsidian_magma: 'Ossidiana / Magma',
+  nebula: 'Nebulosa',
+};
+
+export type PlayerSkin =
+  | { kind: 'classic' }
+  | { kind: 'preset'; presetId: PresetSkinId }
+  | { kind: 'custom'; imageDataUrl: string };
+
+export const MAX_CUSTOM_SKIN_BYTES = 350 * 1024; // 350 KB limite lato server
+
+const ALLOWED_SKIN_DATA_URL_RE =
+  /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+/**
+ * Valida una skin giocatore (rifiuta rigorosamente SVG/HTML/script e file > 350 KB decodificati).
+ */
+export function validatePlayerSkin(
+  raw: unknown
+): { ok: true; skin: PlayerSkin } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Formato skin non valido.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.kind === 'classic') {
+    return { ok: true, skin: { kind: 'classic' } };
+  }
+  if (obj.kind === 'preset') {
+    if (
+      typeof obj.presetId === 'string' &&
+      (PRESET_SKIN_IDS as readonly string[]).includes(obj.presetId)
+    ) {
+      return {
+        ok: true,
+        skin: { kind: 'preset', presetId: obj.presetId as PresetSkinId },
+      };
+    }
+    return { ok: false, error: 'Skin predefinita sconosciuta.' };
+  }
+  if (obj.kind === 'custom') {
+    if (typeof obj.imageDataUrl !== 'string') {
+      return { ok: false, error: 'Immagine personalizzata mancante.' };
+    }
+    if (/image\/svg/i.test(obj.imageDataUrl)) {
+      return {
+        ok: false,
+        error: 'I file SVG non sono consentiti per motivi di sicurezza. Usa JPG, PNG o WebP.',
+      };
+    }
+    const match = ALLOWED_SKIN_DATA_URL_RE.exec(obj.imageDataUrl);
+    if (!match) {
+      return {
+        ok: false,
+        error: 'Formato immagine non consentito. Carica solo JPG, PNG o WebP.',
+      };
+    }
+    const base64Body = match[2];
+    const padding = base64Body.endsWith('==') ? 2 : base64Body.endsWith('=') ? 1 : 0;
+    const decodedBytes = Math.floor((base64Body.length * 3) / 4) - padding;
+    if (decodedBytes <= 0 || decodedBytes > MAX_CUSTOM_SKIN_BYTES) {
+      return {
+        ok: false,
+        error: `Immagine troppo pesante (${Math.round(decodedBytes / 1024)} KB). Limite massimo: 350 KB.`,
+      };
+    }
+    return { ok: true, skin: { kind: 'custom', imageDataUrl: obj.imageDataUrl } };
+  }
+  return { ok: false, error: 'Tipo di skin non riconosciuto.' };
+}
+
 export interface GameSettings {
   /** false = classico italiano floor(n/3) senza minimo 3; true = minimo 3 armate */
   minThreeReinforcement: boolean;
   /** 'turns' = 3 armate per turno (default); 'simultaneous' = tutti insieme contemporaneamente */
   initialPlacementMode: InitialPlacementMode;
+  /** true (default) = tutti i giocatori saltano la fase Rinforzo durante tutto il 1° giro (Round 1) */
+  skipFirstTurnReinforce: boolean;
+  /** true (default) = consente di scartare carte armata durante la propria fase Rinforzo */
+  allowDiscardCards: boolean;
+  /** Velocità di esecuzione dei turni dei Bot IA */
+  botSpeed: BotSpeed;
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   minThreeReinforcement: false,
   initialPlacementMode: 'turns',
+  skipFirstTurnReinforce: true,
+  allowDiscardCards: true,
+  botSpeed: 'normal',
 };
+
+export const OFFICIAL_RISIKO_RULES_PATCH: Pick<
+  GameSettings,
+  'skipFirstTurnReinforce' | 'allowDiscardCards' | 'minThreeReinforcement'
+> = {
+  skipFirstTurnReinforce: false,
+  allowDiscardCards: false,
+  minThreeReinforcement: false,
+};
+
+/** Verifica se le impostazioni attuali corrispondono alla preimpostazione "RisiKo! Ufficiale" */
+export function isOfficialRisikoPreset(
+  settings: Pick<
+    GameSettings,
+    'skipFirstTurnReinforce' | 'allowDiscardCards' | 'minThreeReinforcement'
+  >
+): boolean {
+  return (
+    settings.skipFirstTurnReinforce === false &&
+    settings.allowDiscardCards === false &&
+    settings.minThreeReinforcement === false
+  );
+}
 
 export type GamePhase =
   | 'INITIAL_PLACEMENT'
@@ -138,6 +263,8 @@ export interface PlayerState {
   name: string;
   color: PlayerColor;
   isBot: boolean;
+  /** Livello di difficoltà del Bot (default 'medium' se isBot === true) */
+  botDifficulty?: BotDifficulty;
   connected: boolean;
   /** Default true: tira automaticamente il massimo dei dadi consentito in difesa */
   autoMaxDefense: boolean;
@@ -241,6 +368,7 @@ export type GameAction =
   | { type: 'UNDO_INITIAL'; territory: TerritoryId; count: number }
   | { type: 'CONFIRM_INITIAL_PLACEMENT' }
   | { type: 'TRADE_CARDS'; cardIds: [string, string, string] }
+  | { type: 'DISCARD_CARD'; cardId: string }
   | { type: 'PLACE_REINFORCEMENT'; territory: TerritoryId; count: number }
   | { type: 'END_REINFORCE' }
   | { type: 'ATTACK'; from: TerritoryId; to: TerritoryId; dice: 1 | 2 | 3; blitz?: boolean }
@@ -285,6 +413,11 @@ export type GameEvent =
     }
   | {
       type: 'CARD_DRAWN';
+      playerId: string;
+      cardId: string;
+    }
+  | {
+      type: 'CARD_DISCARDED';
       playerId: string;
       cardId: string;
     }

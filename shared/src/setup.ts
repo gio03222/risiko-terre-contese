@@ -3,6 +3,7 @@ import { ALL_TERRITORY_IDS, type TerritoryId } from './map/territories.js';
 import { OBJECTIVES } from './objectives.js';
 import {
   DEFAULT_GAME_SETTINGS,
+  type BotDifficulty,
   type GameSettings,
   type GameState,
   type PlayerColor,
@@ -16,6 +17,7 @@ export interface SetupPlayerInput {
   name: string;
   color: PlayerColor;
   isBot: boolean;
+  botDifficulty?: BotDifficulty;
   connected?: boolean;
   autoMaxDefense?: boolean;
 }
@@ -107,6 +109,7 @@ export function createInitialGameState(
       name: p.name,
       color: p.color,
       isBot: p.isBot,
+      botDifficulty: p.isBot ? (p.botDifficulty ?? 'medium') : undefined,
       connected: p.connected ?? true,
       autoMaxDefense: p.autoMaxDefense ?? true,
       eliminated: false,

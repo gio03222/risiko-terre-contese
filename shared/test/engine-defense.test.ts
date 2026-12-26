@@ -349,16 +349,17 @@ describe('Motore di gioco, stato DEFENSE_CHOICE (autoMaxDefense) e simulazione B
     if (res.ok) state = res.state;
     expect(state.phase).toBe('INITIAL_PLACEMENT');
 
-    // p1 piazza tutto e conferma -> tutti hanno confermato -> passa automaticamente al Turno 1 REINFORCE!
+    // p1 piazza tutto e conferma -> tutti hanno confermato -> col default skipFirstTurnReinforce=true passa subito al Turno 1 ATTACK!
     res = applyAction(state, 'p1', { type: 'PLACE_INITIAL', territory: p1Terr, count: 21 }, rng);
     if (res.ok) state = res.state;
     res = applyAction(state, 'p1', { type: 'CONFIRM_INITIAL_PLACEMENT' }, rng);
     expect(res.ok).toBe(true);
     if (res.ok) {
       state = res.state;
-      expect(state.phase).toBe('REINFORCE');
+      expect(state.phase).toBe('ATTACK');
       expect(state.turnNumber).toBe(1);
       expect(state.currentTurnPlayerId).toBe('p1');
+      expect(state.players.p1.reserveArmies).toBe(0);
     }
   });
 });

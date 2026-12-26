@@ -120,6 +120,28 @@ function startNextPlayerTurn(
     return;
   }
 
+  // 1° giro completo senza rinforzi se skipFirstTurnReinforce === true (Round 1: turnNumber === 1)
+  if (state.turnNumber === 1 && state.settings.skipFirstTurnReinforce) {
+    nextPlayer.reserveArmies = 0;
+
+    events.push({
+      type: 'TURN_STARTED',
+      playerId: nextPlayerId,
+      turnNumber: state.turnNumber,
+      reinforcements: 0,
+    });
+
+    pushLog(state, {
+      timestamp: nowMs,
+      type: 'turn',
+      playerId: nextPlayerId,
+      message: `Turno ${state.turnNumber} — Tocca a ${nextPlayer.name} (1° giro senza rinforzi: si passa subito ad Attacco).`,
+    });
+
+    state.phase = 'ATTACK';
+    return;
+  }
+
   const breakdown = calculateReinforcements(state.territories, nextPlayerId, state.settings);
   nextPlayer.reserveArmies = breakdown.totalArmies;
 
@@ -619,6 +641,37 @@ export function applyAction(
       return { ok: true, state, events };
     }
 
+    case 'DISCARD_CARD': {
+      if (state.phase !== 'REINFORCE') {
+        return { ok: false, error: 'Puoi scartare carte solo nella fase di Rinforzo.' };
+      }
+      if (!state.settings.allowDiscardCards) {
+        return { ok: false, error: 'Lo scarto delle carte non è consentito in questa partita.' };
+      }
+      const cardIndex = player.hand.indexOf(action.cardId);
+      if (cardIndex === -1) {
+        return { ok: false, error: 'La carta selezionata non appartiene alla tua mano.' };
+      }
+
+      player.hand.splice(cardIndex, 1);
+      state.discardPile.push(action.cardId);
+
+      events.push({
+        type: 'CARD_DISCARDED',
+        playerId: actorId,
+        cardId: action.cardId,
+      });
+
+      pushLog(state, {
+        timestamp: nowMs,
+        type: 'card',
+        playerId: actorId,
+        message: `🗑️ ${player.name} scarta una carta armata.`,
+      });
+
+      return { ok: true, state, events };
+    }
+
     case 'PLACE_REINFORCEMENT': {
       if (state.phase !== 'REINFORCE') {
         return { ok: false, error: 'Non sei nella fase di Rinforzo.' };
@@ -659,7 +712,12 @@ export function applyAction(
         return { ok: true, state, events };
       }
 
-      if (player.reserveArmies === 0 && player.hand.length < 5) {
+      // Passa automaticamente ad ATTACK solo se non restano armate, ha < 5 carte E NON ha un tris valido disponibile
+      if (
+        player.reserveArmies === 0 &&
+        player.hand.length < 5 &&
+        !hasValidTris(player.hand)
+      ) {
         state.phase = 'ATTACK';
       }
 

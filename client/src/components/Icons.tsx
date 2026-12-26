@@ -62,15 +62,16 @@ export const CardSymbolIcon: React.FC<{
 export const TerritorySilhouette: React.FC<{
   territoryId: TerritoryId | null;
   symbol: DeckCardSymbol;
+  ownerColorHex?: string;
   className?: string;
-}> = ({ territoryId, symbol, className = 'w-full h-24' }) => {
+}> = ({ territoryId, symbol, ownerColorHex, className = 'w-full h-24' }) => {
   if (!territoryId) {
     return (
       <div
-        className={`${className} rounded-lg bg-gradient-to-br from-amber-500/20 via-rose-500/20 to-sky-500/20 border border-amber-400/30 flex flex-col items-center justify-center p-2`}
+        className={`${className} rounded-lg bg-gradient-to-br from-amber-500/25 via-yellow-500/15 to-amber-600/25 border border-amber-400/50 flex flex-col items-center justify-center p-2`}
       >
-        <div className="text-xs font-bold uppercase tracking-widest text-amber-300 mb-1">
-          Terre Contese
+        <div className="text-[11px] font-extrabold uppercase tracking-widest text-amber-300 mb-1">
+          Jolly · Terre Contese
         </div>
         <CardSymbolIcon symbol="joker" />
       </div>
@@ -86,17 +87,21 @@ export const TerritorySilhouette: React.FC<{
   const vb = `${minX - pad} ${minY - pad} ${w + pad * 2} ${h + pad * 2}`;
 
   const fill =
-    symbol === 'tank' ? '#b5282f' : symbol === 'cavalry' ? '#bf820f' : '#1f4f8f';
+    ownerColorHex ??
+    (symbol === 'tank' ? '#b5282f' : symbol === 'cavalry' ? '#bf820f' : '#1f4f8f');
 
   return (
-    <div className={`${className} rounded-lg bg-slate-100 flex items-center justify-center p-1.5 overflow-hidden`}>
+    <div
+      className={`${className} rounded-lg bg-slate-100/95 border flex items-center justify-center p-1.5 overflow-hidden`}
+      style={ownerColorHex ? { borderColor: `${ownerColorHex}88` } : undefined}
+    >
       <svg viewBox={vb} className="w-full h-full">
         <path
           d={d}
           fill={fill}
           fillRule="evenodd"
           stroke="#0f172a"
-          strokeWidth={Math.max(w, h) * 0.014}
+          strokeWidth={Math.max(w, h) * 0.015}
           strokeLinejoin="round"
         />
       </svg>
