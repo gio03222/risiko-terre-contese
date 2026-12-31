@@ -5,6 +5,7 @@ export * from './types.js';
 export * from './cards.js';
 export * from './objectives.js';
 export * from './combat.js';
+export * from './odds.js';
 export * from './reinforcements.js';
 export * from './setup.js';
 export * from './engine.js';

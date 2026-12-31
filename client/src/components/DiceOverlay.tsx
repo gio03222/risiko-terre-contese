@@ -201,6 +201,11 @@ export const DiceOverlay: React.FC<DiceOverlayProps> = ({
                 <span className="text-sky-300 font-bold whitespace-nowrap">
                   Dif -{totalDefenderLosses}
                 </span>
+                {rollCount > 1 && (
+                  <span className="text-slate-400 text-[10px] whitespace-nowrap">
+                    ({rollCount} lanci Blitz)
+                  </span>
+                )}
 
                 {finalRoll.conquered && (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 font-extrabold text-[10px] whitespace-nowrap">

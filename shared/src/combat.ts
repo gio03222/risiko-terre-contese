@@ -51,8 +51,11 @@ export function compareDiceRolls(
   };
 }
 
-/** Lancia i dadi tramite l'RNG autoritativo e risolve il combattimento */
-export function rollAndResolveCombat(
+/**
+ * Lancia un singolo round di dadi nuovi tramite l'RNG autoritativo e risolve il combattimento.
+ * Usata in modo unificato sia dal lancio singolo sia da ogni iterazione del Blitz.
+ */
+export function resolveSingleRoll(
   attackerDiceCount: 1 | 2 | 3,
   defenderDiceCount: 1 | 2 | 3,
   rng: RandomIntFn
@@ -67,3 +70,6 @@ export function rollAndResolveCombat(
   }
   return compareDiceRolls(att, def);
 }
+
+/** Alias retro-compatibile di resolveSingleRoll */
+export const rollAndResolveCombat = resolveSingleRoll;

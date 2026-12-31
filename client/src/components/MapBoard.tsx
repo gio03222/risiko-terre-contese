@@ -22,6 +22,7 @@ import {
 } from '../data/mapPaths.generated';
 import type {
   ActiveAttackArrow,
+  ActiveMoveArrow,
   TerritoryDeltaBubble,
   TerritoryPulseEffect,
 } from '../hooks/useMapFeedback';
@@ -38,6 +39,14 @@ export interface PreviewAttackArrow {
   colorHex: string;
 }
 
+export interface PreviewMoveArrow {
+  from: TerritoryId;
+  to: TerritoryId;
+  colorHex: string;
+  textHex: string;
+  count?: number;
+}
+
 interface MapBoardProps {
   territories?: Record<TerritoryId, TerritoryState>;
   playerColorById?: Record<string, PlayerColor>;
@@ -49,6 +58,8 @@ interface MapBoardProps {
   territoryPulses?: Partial<Record<TerritoryId, TerritoryPulseEffect>>;
   activeAttackArrows?: ActiveAttackArrow[];
   previewAttackArrow?: PreviewAttackArrow | null;
+  activeMoveArrows?: ActiveMoveArrow[];
+  previewMoveArrow?: PreviewMoveArrow | null;
   onTerritoryClick: (id: TerritoryId) => void;
   debugMode: boolean;
   markerOverrides: Partial<Record<TerritoryId, MarkerOverride>>;
@@ -65,6 +76,8 @@ function isPacificWrapPair(from: TerritoryId, to: TerritoryId): boolean {
 interface CurvedArrowGeometry {
   paths: string[];
   isShort: boolean;
+  /** Punto medio della curva Bezier (usato per la pillola "→ N" sulle frecce di spostamento) */
+  labelPoint: { x: number; y: number } | null;
 }
 
 /** Calcola 1 curva Bezier quadratica (normale) oppure 2 mezze frecce orizzontali ai bordi (wrap Alaska <-> Kamchatka) */
@@ -79,19 +92,27 @@ function buildCurvedArrowGeometry(
       // Alaska (sinistra) -> esce a sinistra, rientra da destra -> Kamchatka
       const p1 = `M ${(fromPt.x - 18).toFixed(1)} ${fromPt.y.toFixed(1)} Q ${(fromPt.x * 0.45).toFixed(1)} ${(fromPt.y - 14).toFixed(1)} 14 ${(fromPt.y - 4).toFixed(1)}`;
       const p2 = `M ${(W - 8).toFixed(1)} ${(toPt.y - 4).toFixed(1)} Q ${(W - (W - toPt.x) * 0.45).toFixed(1)} ${(toPt.y - 14).toFixed(1)} ${(toPt.x + 22.5).toFixed(1)} ${toPt.y.toFixed(1)}`;
-      return { paths: [p1, p2], isShort: false };
+      const labelPoint = {
+        x: Math.min(W - 34, toPt.x + 56),
+        y: toPt.y - 18,
+      };
+      return { paths: [p1, p2], isShort: false, labelPoint };
     } else {
       // Kamchatka (destra) -> esce a destra, rientra da sinistra -> Alaska
       const p1 = `M ${(fromPt.x + 18).toFixed(1)} ${fromPt.y.toFixed(1)} Q ${(W - (W - fromPt.x) * 0.45).toFixed(1)} ${(fromPt.y - 14).toFixed(1)} ${(W - 14).toFixed(1)} ${(fromPt.y - 4).toFixed(1)}`;
       const p2 = `M 8 ${(toPt.y - 4).toFixed(1)} Q ${(toPt.x * 0.45).toFixed(1)} ${(toPt.y - 14).toFixed(1)} ${(toPt.x - 22.5).toFixed(1)} ${toPt.y.toFixed(1)}`;
-      return { paths: [p1, p2], isShort: false };
+      const labelPoint = {
+        x: Math.max(34, toPt.x - 42),
+        y: toPt.y - 18,
+      };
+      return { paths: [p1, p2], isShort: false, labelPoint };
     }
   }
 
   const dx = toPt.x - fromPt.x;
   const dy = toPt.y - fromPt.y;
   const dist = Math.hypot(dx, dy);
-  if (dist < 1) return { paths: [], isShort: false };
+  if (dist < 1) return { paths: [], isShort: false, labelPoint: null };
 
   const isShort = dist < 76;
   const ux = dx / dist;
@@ -118,11 +139,18 @@ function buildCurvedArrowGeometry(
   const cx = (sx + ex) / 2 + nx * curveOffset;
   const cy = (sy + ey) / 2 + ny * curveOffset;
 
+  // Punto medio esatto della Bezier quadratica a t = 0.5
+  const labelPoint = {
+    x: 0.25 * sx + 0.5 * cx + 0.25 * ex,
+    y: 0.25 * sy + 0.5 * cy + 0.25 * ey,
+  };
+
   return {
     paths: [
       `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
     ],
     isShort,
+    labelPoint,
   };
 }
 
@@ -142,6 +170,8 @@ export const MapBoard: React.FC<MapBoardProps> = ({
   territoryPulses,
   activeAttackArrows,
   previewAttackArrow,
+  activeMoveArrows,
+  previewMoveArrow,
   onTerritoryClick,
   debugMode,
   markerOverrides,
@@ -382,6 +412,123 @@ export const MapBoard: React.FC<MapBoardProps> = ({
                       fill={arrow.colorHex}
                       stroke="#09111a"
                       strokeWidth="2.5"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                </React.Fragment>
+              ))}
+              {/* Marker a punta aperta chevron (>) distinti dalle frecce di attacco per gli spostamenti */}
+              {previewMoveArrow && (
+                <>
+                  <marker
+                    id="move-head-preview"
+                    viewBox="0 0 24 22"
+                    refX="17"
+                    refY="11"
+                    markerWidth="20"
+                    markerHeight="18"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke="#09111a"
+                      strokeWidth="6.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke={previewMoveArrow.colorHex}
+                      strokeWidth="3.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                  <marker
+                    id="move-head-preview-short"
+                    viewBox="0 0 24 22"
+                    refX="16.5"
+                    refY="11"
+                    markerWidth="15"
+                    markerHeight="14"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke="#09111a"
+                      strokeWidth="7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke={previewMoveArrow.colorHex}
+                      strokeWidth="3.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                </>
+              )}
+              {(activeMoveArrows ?? []).map((mv) => (
+                <React.Fragment key={`mm-${mv.id}-${mv.seq}`}>
+                  <marker
+                    id={`move-head-${mv.seq}`}
+                    viewBox="0 0 24 22"
+                    refX="17"
+                    refY="11"
+                    markerWidth="21"
+                    markerHeight="19"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke="#09111a"
+                      strokeWidth="7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke={mv.colorHex}
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </marker>
+                  <marker
+                    id={`move-head-${mv.seq}-short`}
+                    viewBox="0 0 24 22"
+                    refX="16.5"
+                    refY="11"
+                    markerWidth="15.5"
+                    markerHeight="14.5"
+                    markerUnits="userSpaceOnUse"
+                    orient="auto"
+                  >
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke="#09111a"
+                      strokeWidth="7.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M 4 3 L 18 11 L 4 19"
+                      fill="none"
+                      stroke={mv.colorHex}
+                      strokeWidth="4"
+                      strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                   </marker>
@@ -668,6 +815,167 @@ export const MapBoard: React.FC<MapBoardProps> = ({
                         />
                       </g>
                     ))}
+                  </g>
+                );
+              })}
+
+              {/* Frecce di spostamento truppe (FORTIFY e MOVE_AFTER_CONQUEST): trattini scorrevoli + punta aperta chevron (>) + pillola → N */}
+              {previewMoveArrow && (() => {
+                const fromPt = markerCoords[previewMoveArrow.from];
+                const toPt = markerCoords[previewMoveArrow.to];
+                const isWrap = isPacificWrapPair(previewMoveArrow.from, previewMoveArrow.to);
+                const { paths, isShort, labelPoint } = buildCurvedArrowGeometry(
+                  fromPt,
+                  toPt,
+                  isWrap
+                );
+                const markerId = isShort ? 'move-head-preview-short' : 'move-head-preview';
+                const pillLabel =
+                  previewMoveArrow.count !== undefined ? `→ ${previewMoveArrow.count}` : null;
+                const pillW = pillLabel ? Math.max(30, pillLabel.length * 7.2 + 12) : 0;
+
+                return (
+                  <g opacity="0.92">
+                    {paths.map((d, idx) => (
+                      <g key={`prev-mv-${idx}`}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#09111a"
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                          strokeOpacity="0.68"
+                          strokeDasharray="11 7"
+                          className="map-move-flow"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth="4.6"
+                          strokeLinecap="round"
+                          strokeOpacity="0.35"
+                          strokeDasharray="11 7"
+                          className="map-move-flow"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={previewMoveArrow.colorHex}
+                          strokeWidth="3.6"
+                          strokeLinecap="round"
+                          strokeDasharray="11 7"
+                          markerEnd={`url(#${markerId})`}
+                          className="map-move-flow"
+                        />
+                      </g>
+                    ))}
+                    {pillLabel && labelPoint && (
+                      <g transform={`translate(${labelPoint.x}, ${labelPoint.y})`}>
+                        <rect
+                          x={-pillW / 2}
+                          y={-10}
+                          width={pillW}
+                          height={20}
+                          rx={10}
+                          fill={previewMoveArrow.colorHex}
+                          stroke="#ffffff"
+                          strokeWidth="1.6"
+                          filter="url(#badgeShadow)"
+                        />
+                        <text
+                          y="0.5"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={previewMoveArrow.textHex}
+                          fontSize="10.5"
+                          fontWeight="800"
+                          fontFamily="Inter, system-ui, sans-serif"
+                        >
+                          {pillLabel}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })()}
+
+              {(activeMoveArrows ?? []).map((mv) => {
+                const fromPt = markerCoords[mv.from];
+                const toPt = markerCoords[mv.to];
+                const { paths, isShort, labelPoint } = buildCurvedArrowGeometry(
+                  fromPt,
+                  toPt,
+                  mv.isWrap
+                );
+                const markerId = isShort
+                  ? `move-head-${mv.seq}-short`
+                  : `move-head-${mv.seq}`;
+                const pillLabel = `→ ${mv.count}`;
+                const pillW = Math.max(30, pillLabel.length * 7.2 + 12);
+
+                return (
+                  <g key={`act-mv-${mv.id}-${mv.seq}`} className="map-move-arrow-active">
+                    {paths.map((d, idx) => (
+                      <g key={idx}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#09111a"
+                          strokeWidth="8.2"
+                          strokeLinecap="round"
+                          strokeOpacity="0.82"
+                          strokeDasharray="11 7"
+                          className="map-move-flow"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth="5.4"
+                          strokeLinecap="round"
+                          strokeOpacity="0.4"
+                          strokeDasharray="11 7"
+                          className="map-move-flow"
+                        />
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={mv.colorHex}
+                          strokeWidth="4.2"
+                          strokeLinecap="round"
+                          strokeDasharray="11 7"
+                          markerEnd={`url(#${markerId})`}
+                          className="map-move-flow"
+                        />
+                      </g>
+                    ))}
+                    {labelPoint && (
+                      <g transform={`translate(${labelPoint.x}, ${labelPoint.y})`}>
+                        <rect
+                          x={-pillW / 2}
+                          y={-10.5}
+                          width={pillW}
+                          height={21}
+                          rx={10.5}
+                          fill={mv.colorHex}
+                          stroke="#ffffff"
+                          strokeWidth="1.8"
+                          filter="url(#badgeShadow)"
+                        />
+                        <text
+                          y="0.5"
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fill={mv.textHex}
+                          fontSize="11"
+                          fontWeight="800"
+                          fontFamily="Inter, system-ui, sans-serif"
+                        >
+                          {pillLabel}
+                        </text>
+                      </g>
+                    )}
                   </g>
                 );
               })}

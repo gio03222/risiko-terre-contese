@@ -29,8 +29,11 @@ import {
   ADJACENCY,
   PLAYER_COLOR_META,
   TERRITORY_BY_ID,
+  calculateBlitzOdds,
+  getSingleRollOdds,
   hasValidTris,
   maxAttackerDice,
+  maxDefenderDice,
   type BotSpeed,
   type GameAction,
   type PlayerColor,
@@ -40,7 +43,11 @@ import {
   type TerritoryId,
 } from '@risiko/shared';
 import { useComms } from '../context/CommsContext';
-import { useMapFeedback, type GameEventsPacket } from '../hooks/useMapFeedback';
+import {
+  getContrastTextHex,
+  useMapFeedback,
+  type GameEventsPacket,
+} from '../hooks/useMapFeedback';
 import {
   loadTablePreferences,
   saveTablePreferences,
@@ -106,6 +113,7 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [selectedFrom, setSelectedFrom] = useState<TerritoryId | null>(null);
   const [selectedTo, setSelectedTo] = useState<TerritoryId | null>(null);
   const [attackDice, setAttackDice] = useState<1 | 2 | 3>(3);
+  const [blitzStopAt, setBlitzStopAt] = useState<number>(1);
   const [sliderCount, setSliderCount] = useState<number>(1);
   const [quickTapPlace, setQuickTapPlace] = useState<boolean>(false);
   const [isDiceRolling, setIsDiceRolling] = useState<boolean>(false);
@@ -184,15 +192,20 @@ export const GameTable: React.FC<GameTableProps> = ({
     return out;
   }, [roomSkins, game.myPlayerId, tablePrefs.showOpponentSkins]);
 
-  const { bubbles: mapDeltaBubbles, pulses: mapPulses, activeArrows: mapActiveArrows } =
-    useMapFeedback({
-      territories: game.territories,
-      playerColorById,
-      currentTurnPlayerId: game.currentTurnPlayerId,
-      phase: game.phase,
-      fortifyUsedThisTurn: game.fortifyUsedThisTurn,
-      eventsPacket,
-    });
+  const {
+    bubbles: mapDeltaBubbles,
+    pulses: mapPulses,
+    activeArrows: mapActiveArrows,
+    activeMoveArrows: mapActiveMoveArrows,
+  } = useMapFeedback({
+    territories: game.territories,
+    playerColorById,
+    currentTurnPlayerId: game.currentTurnPlayerId,
+    phase: game.phase,
+    fortifyUsedThisTurn: game.fortifyUsedThisTurn,
+    pendingConquest: game.pendingConquest,
+    eventsPacket,
+  });
 
   const previewAttackArrow = useMemo(() => {
     if (!isMyTurn || game.phase !== 'ATTACK' || !selectedFrom || !selectedTo || !myPlayer) {
@@ -205,6 +218,59 @@ export const GameTable: React.FC<GameTableProps> = ({
     };
   }, [isMyTurn, game.phase, selectedFrom, selectedTo, myPlayer]);
 
+  const previewMoveArrow = useMemo(() => {
+    // 1. Anteprima spostamento post-conquista (mentre scelgo o mentre un altro giocatore sceglie quante armate far entrare)
+    if (game.phase === 'CONQUEST_MOVE' && game.pendingConquest) {
+      const pc = game.pendingConquest;
+      const moverId = game.territories[pc.from]?.ownerId ?? game.currentTurnPlayerId;
+      const moverColor = playerColorById[moverId];
+      const colorHex = moverColor ? PLAYER_COLOR_META[moverColor].hex : '#f59e0b';
+      const clamped = Math.max(pc.minArmies, Math.min(pc.maxArmies, sliderCount));
+      return {
+        from: pc.from,
+        to: pc.to,
+        colorHex,
+        textHex: getContrastTextHex(colorHex),
+        count: isMyTurn ? clamped : undefined,
+      };
+    }
+
+    // 2. Anteprima spostamento strategico (Fase 3 FORTIFY)
+    if (
+      isMyTurn &&
+      game.phase === 'FORTIFY' &&
+      !game.fortifyUsedThisTurn &&
+      selectedFrom &&
+      selectedTo &&
+      myPlayer
+    ) {
+      const colorHex = PLAYER_COLOR_META[myPlayer.color].hex;
+      const maxMovable = Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1);
+      const clamped = Math.max(1, Math.min(maxMovable, sliderCount));
+      return {
+        from: selectedFrom,
+        to: selectedTo,
+        colorHex,
+        textHex: getContrastTextHex(colorHex),
+        count: clamped,
+      };
+    }
+
+    return null;
+  }, [
+    game.phase,
+    game.pendingConquest,
+    game.territories,
+    game.currentTurnPlayerId,
+    game.fortifyUsedThisTurn,
+    playerColorById,
+    isMyTurn,
+    selectedFrom,
+    selectedTo,
+    myPlayer,
+    sliderCount,
+  ]);
+
   // Reset selezione quando cambia fase o giocatore di turno
   useEffect(() => {
     if (!isSimultaneousSetup) {
@@ -213,12 +279,18 @@ export const GameTable: React.FC<GameTableProps> = ({
     }
   }, [game.phase, game.currentTurnPlayerId, isSimultaneousSetup]);
 
-  // Aggiorna lo slider per CONQUEST_MOVE
+  // Aggiorna lo slider per CONQUEST_MOVE su ogni nuova conquista senza residui da azioni precedenti
   useEffect(() => {
     if (game.phase === 'CONQUEST_MOVE' && game.pendingConquest) {
       setSliderCount(game.pendingConquest.maxArmies);
     }
-  }, [game.phase, game.pendingConquest]);
+  }, [
+    game.phase,
+    game.pendingConquest?.from,
+    game.pendingConquest?.to,
+    game.pendingConquest?.minArmies,
+    game.pendingConquest?.maxArmies,
+  ]);
 
   // Se il giocatore ha >= 5 carte all'inizio della propria fase REINFORCE, apri subito il pannello Carte
   useEffect(() => {
@@ -305,6 +377,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           setSelectedFrom(id);
           setSelectedTo(null);
           setAttackDice(maxAttackerDice(terr.armies) as 1 | 2 | 3);
+          setBlitzStopAt(1);
         } else {
           setSelectedFrom(null);
           setSelectedTo(null);
@@ -312,7 +385,8 @@ export const GameTable: React.FC<GameTableProps> = ({
       } else if (selectedFrom && highlightedTargets.has(id)) {
         setSelectedTo(id);
         const maxD = maxAttackerDice(game.territories[selectedFrom].armies) as 1 | 2 | 3;
-        setAttackDice(maxD);
+        // Preserva eventuale scelta manuale (es. 1 o 2 dadi), limitandola solo al massimo consentito dalle armate
+        setAttackDice((prev) => Math.min(prev, maxD) as 1 | 2 | 3);
       }
       return;
     }
@@ -347,15 +421,27 @@ export const GameTable: React.FC<GameTableProps> = ({
       } else {
         const maxD = maxAttackerDice(fromTerr.armies) as 1 | 2 | 3;
         if (attackDice > maxD) setAttackDice(maxD);
+        const maxStop = Math.max(1, fromTerr.armies - 1);
+        if (blitzStopAt > maxStop) setBlitzStopAt(maxStop);
         if (selectedTo && game.territories[selectedTo]?.ownerId === game.myPlayerId) {
           if (game.territories[selectedTo].armies >= 2) {
             setSelectedFrom(selectedTo);
+            setAttackDice(maxAttackerDice(game.territories[selectedTo].armies) as 1 | 2 | 3);
+            setBlitzStopAt(1);
           }
           setSelectedTo(null);
         }
       }
     }
-  }, [game.territories, game.phase, selectedFrom, selectedTo, attackDice, game.myPlayerId]);
+  }, [
+    game.territories,
+    game.phase,
+    selectedFrom,
+    selectedTo,
+    attackDice,
+    blitzStopAt,
+    game.myPlayerId,
+  ]);
 
   const canRollAttackNow = Boolean(
     isMyTurn && game.phase === 'ATTACK' && selectedFrom && selectedTo && !isDiceRolling
@@ -448,6 +534,41 @@ export const GameTable: React.FC<GameTableProps> = ({
     if (!defPlayer) return false;
     return !defPlayer.autoMaxDefense && !defPlayer.isBot && defPlayer.connected;
   }, [selectedTo, game.territories, game.players]);
+
+  // Statistiche esatte singolo lancio + Blitz (regole italiane: difesa fino a 3 dadi, pareggio al difensore)
+  const liveCombatOdds = useMemo(() => {
+    if (
+      !tablePrefs.showAttackOdds ||
+      game.phase !== 'ATTACK' ||
+      !selectedFrom ||
+      !selectedTo
+    ) {
+      return null;
+    }
+    const fromArmies = game.territories[selectedFrom]?.armies ?? 0;
+    const toArmies = game.territories[selectedTo]?.armies ?? 0;
+    if (fromArmies < 2 || toArmies < 1) return null;
+
+    const effAttD = Math.min(attackDice, maxAttackerDice(fromArmies)) as 1 | 2 | 3;
+    const effDefD = maxDefenderDice(toArmies) as 1 | 2 | 3;
+    const effStop = Math.max(1, Math.min(fromArmies - 1, blitzStopAt));
+
+    const single = getSingleRollOdds(effAttD, effDefD);
+    const blitz = calculateBlitzOdds(fromArmies, toArmies, {
+      maxAttackerDiceChosen: effAttD,
+      stopAtArmies: effStop,
+    });
+
+    return { single, blitz, effAttD, effDefD, effStop };
+  }, [
+    tablePrefs.showAttackOdds,
+    game.phase,
+    game.territories,
+    selectedFrom,
+    selectedTo,
+    attackDice,
+    blitzStopAt,
+  ]);
 
   const remainingInitialSlice = Math.min(
     3 - game.initialPlacedThisSlice,
@@ -676,6 +797,8 @@ export const GameTable: React.FC<GameTableProps> = ({
           territoryPulses={mapPulses}
           activeAttackArrows={mapActiveArrows}
           previewAttackArrow={previewAttackArrow}
+          activeMoveArrows={mapActiveMoveArrows}
+          previewMoveArrow={previewMoveArrow}
           onTerritoryClick={handleTerritoryClick}
           debugMode={debugOpen}
           markerOverrides={markerOverrides}
@@ -1247,7 +1370,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                         type="button"
                         onClick={launchSingleAttack}
                         title="Tocca i dadi rossi (o scuoti lo smartphone) per lanciare l'attacco"
-                        className="flex-1 min-w-[10.5rem] py-1.5 px-3 rounded-xl bg-gradient-to-r from-rose-950/80 via-slate-950 to-rose-950/80 border border-rose-500/60 hover:border-rose-300 active:scale-[0.98] transition flex items-center justify-center gap-2.5 cursor-pointer group"
+                        className="flex-1 min-w-[9rem] py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-rose-950/80 via-slate-950 to-rose-950/80 border border-rose-500/60 hover:border-rose-300 active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer group"
                       >
                         <div className="flex items-center gap-1.5 group-hover:scale-105 transition-transform">
                           {Array.from({ length: attackDice }).map((_, i) => (
@@ -1257,7 +1380,7 @@ export const GameTable: React.FC<GameTableProps> = ({
                               value={6 - i}
                               state="idle"
                               index={i}
-                              sizePx={28}
+                              sizePx={26}
                             />
                           ))}
                         </div>
@@ -1266,84 +1389,177 @@ export const GameTable: React.FC<GameTableProps> = ({
                         </span>
                       </button>
 
-                      {/* Blitz */}
-                      <button
-                        type="button"
-                        disabled={targetDefenderManualChoice}
-                        title={
-                          targetDefenderManualChoice
-                            ? 'Blitz disabilitato perché il difensore sceglie manualmente i dadi'
-                            : 'Ripeti il lancio fino alla conquista o a 1 armata rimasta'
-                        }
-                        onClick={() =>
-                          onAction({
-                            type: 'ATTACK',
-                            from: selectedFrom,
-                            to: selectedTo,
-                            dice: maxAttackerDice(
-                              game.territories[selectedFrom]?.armies ?? 2
-                            ) as 1 | 2 | 3,
-                            blitz: true,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 font-extrabold text-xs"
-                      >
-                        <Zap className="w-3.5 h-3.5" /> Blitz
-                      </button>
+                      {/* Soglia sicurezza Blitz ("Ferma se resto con <= X", default 1) + tasto Blitz */}
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          title="Ferma automaticamente il Blitz se sul tuo territorio restano ≤ X armate (default 1)"
+                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded-xl bg-slate-950/80 border border-slate-700 text-[11px] text-slate-300"
+                        >
+                          <span className="text-slate-400">Stop ≤</span>
+                          <button
+                            type="button"
+                            disabled={blitzStopAt <= 1}
+                            onClick={() => setBlitzStopAt((v) => Math.max(1, v - 1))}
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 font-bold text-slate-200 flex items-center justify-center"
+                          >
+                            -
+                          </button>
+                          <span className="min-w-[1.2rem] text-center font-mono font-extrabold text-amber-300">
+                            {blitzStopAt}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              blitzStopAt >=
+                              Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1)
+                            }
+                            onClick={() =>
+                              setBlitzStopAt((v) =>
+                                Math.min(
+                                  Math.max(1, (game.territories[selectedFrom]?.armies ?? 2) - 1),
+                                  v + 1
+                                )
+                              )
+                            }
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 font-bold text-slate-200 flex items-center justify-center"
+                          >
+                            +
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={
+                            targetDefenderManualChoice ||
+                            (game.territories[selectedFrom]?.armies ?? 0) <= blitzStopAt
+                          }
+                          title={
+                            targetDefenderManualChoice
+                              ? 'Blitz disabilitato perché il difensore sceglie manualmente i dadi'
+                              : `Ripeti il lancio (max ${attackDice} ${attackDice === 1 ? 'dado' : 'dadi'}) finché conquisti o resti con ≤ ${blitzStopAt} armate`
+                          }
+                          onClick={() =>
+                            onAction({
+                              type: 'ATTACK',
+                              from: selectedFrom,
+                              to: selectedTo,
+                              dice: attackDice,
+                              blitz: true,
+                              blitzStopAtArmies: blitzStopAt,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 font-extrabold text-xs"
+                        >
+                          <Zap className="w-3.5 h-3.5" /> Blitz
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Riquadro compatto Probabilità Esatte (Singolo lancio + Blitz, Regole IT) */}
+                    {liveCombatOdds && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-300 space-y-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                          <span>
+                            <b className="text-rose-300">
+                              Singolo ({liveCombatOdds.effAttD}v{liveCombatOdds.effDefD}):
+                            </b>{' '}
+                            media Att{' '}
+                            <b>-{liveCombatOdds.single.expectedAttackerLosses.toFixed(2)}</b> · Dif{' '}
+                            <b>-{liveCombatOdds.single.expectedDefenderLosses.toFixed(2)}</b> ·
+                            P(Dif -1+){' '}
+                            <b>
+                              {(liveCombatOdds.single.probAtLeastOneDefenderLoss * 100).toFixed(1)}%
+                            </b>{' '}
+                            <span className="text-slate-400">
+                              (più prob. -{liveCombatOdds.single.mostLikelyOutcome.attackerLosses}/-
+                              {liveCombatOdds.single.mostLikelyOutcome.defenderLosses})
+                            </span>
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                          <span>
+                            <b className="text-amber-300">
+                              Blitz (≤{liveCombatOdds.effStop}):
+                            </b>{' '}
+                            conquista{' '}
+                            <b className="text-emerald-300">
+                              {(liveCombatOdds.blitz.winProbability * 100).toFixed(1).replace('.', ',')}%
+                            </b>
+                            {liveCombatOdds.blitz.winProbability > 0 && (
+                              <>
+                                {' '}
+                                · superstiti medi se vinci:{' '}
+                                <b>
+                                  {liveCombatOdds.blitz.expectedSurvivingAttArmies
+                                    .toFixed(1)
+                                    .replace('.', ',')}
+                                </b>
+                              </>
+                            )}
+                          </span>
+                          <span className="text-[10px] text-slate-500">
+                            Regole IT (dif. max 3 dadi, pareggio dif.)
+                          </span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
             {/* 4. SPOSTAMENTO POST-CONQUISTA (attende che l'animazione 3D dei dadi termini!) */}
-            {game.phase === 'CONQUEST_MOVE' && game.pendingConquest && !isDiceRolling && (
-              <div className="pointer-events-auto bg-slate-900/95 border-2 border-amber-400 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2.5">
-                <div className="text-xs font-bold text-amber-300">
-                  🎉 Hai conquistato {TERRITORY_BY_ID[game.pendingConquest.to].name}! Quante armate
-                  vuoi far avanzare da {TERRITORY_BY_ID[game.pendingConquest.from].name}?
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSliderCount(game.pendingConquest!.minArmies)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                  >
-                    Min ({game.pendingConquest.minArmies})
-                  </button>
-                  <input
-                    type="range"
-                    min={game.pendingConquest.minArmies}
-                    max={game.pendingConquest.maxArmies}
-                    value={sliderCount}
-                    onChange={(e) => setSliderCount(Number(e.target.value))}
-                    className="flex-1 accent-amber-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setSliderCount(game.pendingConquest!.maxArmies)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
-                  >
-                    Max ({game.pendingConquest.maxArmies})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAction({
-                        type: 'MOVE_AFTER_CONQUEST',
-                        count: Math.max(
-                          game.pendingConquest!.minArmies,
-                          Math.min(game.pendingConquest!.maxArmies, sliderCount)
-                        ),
-                      })
-                    }
-                    className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
-                  >
-                    Avanza ({sliderCount})
-                  </button>
-                </div>
-              </div>
-            )}
+            {game.phase === 'CONQUEST_MOVE' &&
+              game.pendingConquest &&
+              !isDiceRolling &&
+              (() => {
+                const pc = game.pendingConquest;
+                const clampedMove = Math.max(pc.minArmies, Math.min(pc.maxArmies, sliderCount));
+                return (
+                  <div className="pointer-events-auto bg-slate-900/95 border-2 border-amber-400 rounded-2xl px-4 py-3 shadow-2xl backdrop-blur space-y-2.5">
+                    <div className="text-xs font-bold text-amber-300">
+                      🎉 Hai conquistato {TERRITORY_BY_ID[pc.to].name}! Quante armate vuoi far
+                      avanzare da {TERRITORY_BY_ID[pc.from].name}?
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSliderCount(pc.minArmies)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                      >
+                        Min ({pc.minArmies})
+                      </button>
+                      <input
+                        type="range"
+                        min={pc.minArmies}
+                        max={pc.maxArmies}
+                        value={clampedMove}
+                        onChange={(e) => setSliderCount(Number(e.target.value))}
+                        className="flex-1 accent-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSliderCount(pc.maxArmies)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+                      >
+                        Max ({pc.maxArmies})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAction({
+                            type: 'MOVE_AFTER_CONQUEST',
+                            count: clampedMove,
+                          })
+                        }
+                        className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                      >
+                        Avanza ({clampedMove})
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
             {/* 5. SPOSTAMENTO STRATEGICO (FORTIFY) */}
             {game.phase === 'FORTIFY' && !game.fortifyUsedThisTurn && selectedFrom && (

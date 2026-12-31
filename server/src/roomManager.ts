@@ -328,7 +328,7 @@ export class RoomManager {
             this.executeBotBurst(room);
             return;
           }
-          const act = chooseBotAction(room.game, pendingBotId);
+          const act = chooseBotAction(room.game, pendingBotId, cryptoRng);
           if (act) {
             this.executeInternalAction(room, pendingBotId, act);
           }
@@ -369,7 +369,7 @@ export class RoomManager {
           return;
         }
         const botId = room.game.currentTurnPlayerId;
-        const botAction = chooseBotAction(room.game, botId);
+        const botAction = chooseBotAction(room.game, botId, cryptoRng);
         if (botAction) {
           this.executeInternalAction(room, botId, botAction);
         }
@@ -418,7 +418,7 @@ export class RoomManager {
           return p?.isBot && !p.eliminated && !p.initialPlacementDone;
         });
         if (!nextBotId) break;
-        const act = chooseBotAction(room.game, nextBotId);
+        const act = chooseBotAction(room.game, nextBotId, cryptoRng);
         if (!act) break;
         const res = applyAction(room.game, nextBotId, act, cryptoRng, Date.now());
         if (!res.ok) break;
@@ -447,7 +447,7 @@ export class RoomManager {
       safety < 300
     ) {
       safety++;
-      const act = chooseBotAction(room.game, botId);
+      const act = chooseBotAction(room.game, botId, cryptoRng);
       if (!act) break;
       const res = applyAction(room.game, botId, act, cryptoRng, Date.now());
       if (!res.ok) break;
@@ -879,7 +879,7 @@ export class RoomManager {
       if (room.status !== 'LOBBY') {
         return ack({ ok: false, error: 'La partita è già iniziata.' });
       }
-      const validDifficulties: readonly BotDifficulty[] = ['easy', 'medium', 'hard'];
+      const validDifficulties: readonly BotDifficulty[] = ['easy', 'medium', 'hard', 'expert'];
       if (!validDifficulties.includes(difficulty)) {
         return ack({ ok: false, error: 'Livello di difficoltà non valido.' });
       }

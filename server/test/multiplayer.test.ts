@@ -183,6 +183,17 @@ describe('Server Socket.io — Stanze, Segretezza, Riconnessione e autoMaxDefens
     expect(bots).toHaveLength(2);
     expect(bots[0].botDifficulty).toBe('medium');
 
+    // Verifica che il server accetti anche il nuovo 4° livello 'expert' (Estremo)
+    const diffResExpert = await new Promise<any>((resolve) =>
+      host.emit(
+        'lobby:setBotDifficulty',
+        { seatId: bots[0].seatId, difficulty: 'expert' },
+        resolve
+      )
+    );
+    expect(diffResExpert.ok).toBe(true);
+    expect(latestRoom!.seats.find((s) => s.seatId === bots[0].seatId)?.botDifficulty).toBe('expert');
+
     const diffRes1 = await new Promise<any>((resolve) =>
       host.emit(
         'lobby:setBotDifficulty',

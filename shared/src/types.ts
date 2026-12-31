@@ -112,7 +112,7 @@ export interface ObjectiveDef {
 
 export type InitialPlacementMode = 'turns' | 'simultaneous';
 
-export type BotDifficulty = 'easy' | 'medium' | 'hard';
+export type BotDifficulty = 'easy' | 'medium' | 'hard' | 'expert';
 
 export type BotSpeed = 'normal' | 'fast' | 'instant';
 
@@ -371,7 +371,15 @@ export type GameAction =
   | { type: 'DISCARD_CARD'; cardId: string }
   | { type: 'PLACE_REINFORCEMENT'; territory: TerritoryId; count: number }
   | { type: 'END_REINFORCE' }
-  | { type: 'ATTACK'; from: TerritoryId; to: TerritoryId; dice: 1 | 2 | 3; blitz?: boolean }
+  | {
+      type: 'ATTACK';
+      from: TerritoryId;
+      to: TerritoryId;
+      dice: 1 | 2 | 3;
+      blitz?: boolean;
+      /** Soglia opzionale per il Blitz: si ferma se sul territorio attaccante restano <= blitzStopAtArmies (default 1) */
+      blitzStopAtArmies?: number;
+    }
   | { type: 'DEFEND_DICE'; dice: 1 | 2 | 3; enableAutoMax?: boolean; isTimeout?: boolean }
   | { type: 'MOVE_AFTER_CONQUEST'; count: number }
   | { type: 'END_ATTACK' }

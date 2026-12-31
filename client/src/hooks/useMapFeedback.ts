@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ADJACENCY,
   PLAYER_COLOR_META,
   TERRITORIES,
   type GameEvent,
   type GamePhase,
+  type PendingConquest,
   type PlayerColor,
   type TerritoryId,
   type TerritoryState,
@@ -40,6 +42,17 @@ export interface ActiveAttackArrow {
   seq: number;
 }
 
+export interface ActiveMoveArrow {
+  id: string;
+  from: TerritoryId;
+  to: TerritoryId;
+  count: number;
+  colorHex: string;
+  textHex: string;
+  isWrap: boolean;
+  seq: number;
+}
+
 export interface GameEventsPacket {
   seq: number;
   events: GameEvent[];
@@ -51,17 +64,19 @@ interface UseMapFeedbackOptions {
   currentTurnPlayerId: string;
   phase: GamePhase;
   fortifyUsedThisTurn: boolean;
+  pendingConquest: PendingConquest | null;
   eventsPacket: GameEventsPacket | null;
 }
 
 const POSITIVE_AGGREGATION_MS = 1450;
 const NEGATIVE_AGGREGATION_MS = 1950;
 const ATTACK_ARROW_DURATION_MS = 1550;
+const MOVE_ARROW_DURATION_MS = 1850;
 const IMPACT_PULSE_MS = 700;
 const CONQUEST_PULSE_MS = 1150;
 
 /** Calcola la luminanza relativa di un colore #RRGGBB per scegliere testo scuro (#111827) o bianco (#FFFFFF) */
-function getContrastTextHex(hex: string): string {
+export function getContrastTextHex(hex: string): string {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return '#FFFFFF';
   const r = parseInt(clean.slice(0, 2), 16) / 255;
@@ -103,20 +118,24 @@ export function useMapFeedback({
   currentTurnPlayerId,
   phase,
   fortifyUsedThisTurn,
+  pendingConquest,
   eventsPacket,
 }: UseMapFeedbackOptions) {
   const [bubbles, setBubbles] = useState<Partial<Record<TerritoryId, TerritoryDeltaBubble>>>({});
   const [pulses, setPulses] = useState<Partial<Record<TerritoryId, TerritoryPulseEffect>>>({});
   const [activeArrows, setActiveArrows] = useState<ActiveAttackArrow[]>([]);
+  const [activeMoveArrows, setActiveMoveArrows] = useState<ActiveMoveArrow[]>([]);
 
   const seqRef = useRef(1);
   const bubbleTimersRef = useRef<Map<TerritoryId, ReturnType<typeof setTimeout>>>(new Map());
   const pulseTimersRef = useRef<Map<TerritoryId, ReturnType<typeof setTimeout>>>(new Map());
   const arrowTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const moveArrowTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const prevTerritoriesRef = useRef<Record<TerritoryId, TerritoryState> | null>(null);
   const prevPhaseRef = useRef<GamePhase>(phase);
   const prevFortifyUsedRef = useRef<boolean>(fortifyUsedThisTurn);
+  const prevPendingConquestRef = useRef<PendingConquest | null>(pendingConquest);
   const lastEventsSeqRef = useRef<number>(0);
 
   // Tiene traccia delle perdite già contabilizzate via DICE_ROLLED nell'ultimo packet per evitare doppi conteggi
@@ -216,6 +235,37 @@ export function useMapFeedback({
     arrowTimersRef.current.set(id, timer);
   }, []);
 
+  const pushMoveArrow = useCallback(
+    (from: TerritoryId, to: TerritoryId, count: number, actorId: string) => {
+      if (count <= 0) return;
+      const id = `move:${from}->${to}`;
+      const existingTimer = moveArrowTimersRef.current.get(id);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      const { bgHex, textHex } = resolveActorColors(actorId, playerColorById);
+      const nextSeq = seqRef.current++;
+      const entry: ActiveMoveArrow = {
+        id,
+        from,
+        to,
+        count,
+        colorHex: bgHex,
+        textHex,
+        isWrap: isPacificWrap(from, to),
+        seq: nextSeq,
+      };
+
+      setActiveMoveArrows((prev) => [...prev.filter((a) => a.id !== id), entry]);
+
+      const timer = setTimeout(() => {
+        moveArrowTimersRef.current.delete(id);
+        setActiveMoveArrows((prev) => prev.filter((a) => !(a.id === id && a.seq === nextSeq)));
+      }, MOVE_ARROW_DURATION_MS);
+      moveArrowTimersRef.current.set(id, timer);
+    },
+    [playerColorById]
+  );
+
   // 1. Processa eventi di combattimento e conquista (indipendentemente dallo stato del banner dadi!)
   useEffect(() => {
     if (!eventsPacket || eventsPacket.seq <= lastEventsSeqRef.current) return;
@@ -243,19 +293,24 @@ export function useMapFeedback({
         }
       } else if (ev.type === 'CONQUERED') {
         pushPulse(ev.to, 'conquest');
+        if (ev.autoMovedArmies && ev.autoMovedArmies > 0) {
+          pushMoveArrow(ev.from, ev.to, ev.autoMovedArmies, ev.attackerId);
+        }
       }
     }
-  }, [eventsPacket, playerColorById, pushArrow, pushBubble, pushPulse]);
+  }, [eventsPacket, playerColorById, pushArrow, pushMoveArrow, pushBubble, pushPulse]);
 
   // 2. Rileva variazioni di armate su game.territories (rinforzi, spostamento strategico, avanzata post-conquista)
   useEffect(() => {
     const prevTerrs = prevTerritoriesRef.current;
     const prevPhase = prevPhaseRef.current;
     const prevFortifyUsed = prevFortifyUsedRef.current;
+    const prevPending = prevPendingConquestRef.current;
 
     prevTerritoriesRef.current = territories;
     prevPhaseRef.current = phase;
     prevFortifyUsedRef.current = fortifyUsedThisTurn;
+    prevPendingConquestRef.current = pendingConquest;
 
     if (!prevTerrs) return;
 
@@ -264,6 +319,10 @@ export function useMapFeedback({
       fortifyUsedThisTurn &&
       !prevFortifyUsed;
     const isInitialUndo = prevPhase === 'INITIAL_PLACEMENT' && phase === 'INITIAL_PLACEMENT';
+
+    // Traccia eventuali variazioni negative/positive nette per identificare spostamenti strategici (FORTIFY)
+    const netDecreases: Array<{ tid: TerritoryId; amount: number; ownerId: string }> = [];
+    const netIncreases: Array<{ tid: TerritoryId; amount: number; ownerId: string }> = [];
 
     for (const t of TERRITORIES) {
       const tid = t.id;
@@ -287,6 +346,7 @@ export function useMapFeedback({
         // Rinforzo, piazzamento iniziale, arrivo spostamento strategico o armate entrate post-conquista
         const actor = after.ownerId || currentTurnPlayerId;
         pushBubble(tid, diff, actor, POSITIVE_AGGREGATION_MS);
+        netIncreases.push({ tid, amount: diff, ownerId: after.ownerId });
         if (before.armies === 0) {
           pushPulse(tid, 'conquest');
         }
@@ -297,17 +357,64 @@ export function useMapFeedback({
         const remaining = Math.max(0, absLoss - credit);
         recentCombatLossCreditRef.current[tid] = Math.max(0, credit - absLoss);
 
-        // Mostra -N sulla partenza per spostamento strategico (FORTIFY) o UNDO_INITIAL col colore di chi sposta
-        if (remaining > 0 && (isFortifyMove || isInitialUndo)) {
-          const actor = after.ownerId || currentTurnPlayerId;
-          pushBubble(tid, -remaining, actor, 1150);
+        if (remaining > 0) {
+          netDecreases.push({ tid, amount: remaining, ownerId: after.ownerId });
+          // Mostra -N sulla partenza per spostamento strategico (FORTIFY) o UNDO_INITIAL col colore di chi sposta
+          if (isFortifyMove || isInitialUndo) {
+            const actor = after.ownerId || currentTurnPlayerId;
+            pushBubble(tid, -remaining, actor, 1150);
+          }
+        }
+      }
+    }
+
+    // Caso A: Completamento MOVE_AFTER_CONQUEST (umano o bot) rilevato da prevPendingConquest
+    if (
+      prevPending &&
+      (!pendingConquest ||
+        pendingConquest.from !== prevPending.from ||
+        pendingConquest.to !== prevPending.to)
+    ) {
+      const beforeTo = prevTerrs[prevPending.to];
+      const afterTo = territories[prevPending.to];
+      if (beforeTo && afterTo && beforeTo.armies === 0 && afterTo.armies > 0) {
+        const actor = afterTo.ownerId || currentTurnPlayerId;
+        pushMoveArrow(prevPending.from, prevPending.to, afterTo.armies, actor);
+      }
+    }
+
+    // Caso B: Spostamento strategico FORTIFY (umano o bot, inclusi casi rapidi)
+    if (isFortifyMove || (prevPhase === 'FORTIFY' && netDecreases.length === 1 && netIncreases.length === 1)) {
+      for (const dec of netDecreases) {
+        const matchInc = netIncreases.find(
+          (inc) =>
+            inc.ownerId === dec.ownerId &&
+            inc.amount === dec.amount &&
+            ADJACENCY[dec.tid].includes(inc.tid)
+        );
+        if (matchInc) {
+          pushMoveArrow(dec.tid, matchInc.tid, dec.amount, dec.ownerId || currentTurnPlayerId);
+          // Se era un bot veloce che ha fatto FORTIFY + END_TURN nello stesso tick, mostra anche -N sulla partenza
+          if (!isFortifyMove) {
+            pushBubble(dec.tid, -dec.amount, dec.ownerId || currentTurnPlayerId, 1150);
+          }
+          break;
         }
       }
     }
 
     // Azzera eventuali crediti residui dopo aver sincronizzato il diff
     recentCombatLossCreditRef.current = {};
-  }, [territories, currentTurnPlayerId, phase, fortifyUsedThisTurn, pushBubble, pushPulse]);
+  }, [
+    territories,
+    currentTurnPlayerId,
+    phase,
+    fortifyUsedThisTurn,
+    pendingConquest,
+    pushBubble,
+    pushPulse,
+    pushMoveArrow,
+  ]);
 
   // Pulizia timer all'unmount
   useEffect(() => {
@@ -315,6 +422,7 @@ export function useMapFeedback({
       for (const t of bubbleTimersRef.current.values()) clearTimeout(t);
       for (const t of pulseTimersRef.current.values()) clearTimeout(t);
       for (const t of arrowTimersRef.current.values()) clearTimeout(t);
+      for (const t of moveArrowTimersRef.current.values()) clearTimeout(t);
     };
   }, []);
 
@@ -322,5 +430,6 @@ export function useMapFeedback({
     bubbles,
     pulses,
     activeArrows,
+    activeMoveArrows,
   };
 }

@@ -1,5 +1,5 @@
 import { CARD_BY_ID, findValidTrisCombinations, type TrisEvaluation } from './cards.js';
-import { maxAttackerDice } from './combat.js';
+import { maxAttackerDice, maxDefenderDice } from './combat.js';
 import { ADJACENCY } from './map/adjacency.js';
 import { CONTINENT_BY_ID, CONTINENTS, type ContinentId } from './map/continents.js';
 import { TERRITORIES, TERRITORY_BY_ID, type TerritoryId } from './map/territories.js';
@@ -8,7 +8,15 @@ import {
   getPlayerOwnedTerritories,
   isDestroyObjectiveFallback,
 } from './objectives.js';
-import type { BotDifficulty, GameAction, GameState, RandomIntFn } from './types.js';
+import { calculateBlitzOdds, getSingleRollOdds } from './odds.js';
+import type {
+  BotDifficulty,
+  GameAction,
+  GameState,
+  RandomIntFn,
+  TerritoryState,
+} from './types.js';
+import { createPlayerView, type PlayerGameView, type PublicPlayerView } from './view.js';
 
 const TERRITORIES_BY_CONTINENT: Record<ContinentId, TerritoryId[]> = (() => {
   const map = {} as Record<ContinentId, TerritoryId[]>;
@@ -912,8 +920,939 @@ function chooseHardBotAction(state: GameState, botId: string): GameAction | null
   }
 }
 
+/* ============================================================================
+ * 4. LIVELLO ESTREMO ('expert') — ZERO TRUCCHI (usa SOLO createPlayerView + odds.ts)
+ * - Rinforzi 100% sulle frontiere critiche, pesati per bonus/confini del continente,
+ *   Obiettivo Segreto proprio e rottura continenti avversari (posseduti o a 1-2 territori) via BFS
+ * - Gestione intelligente dei Tris: massimizza base + 2*posseduti, risparmia il Jolly
+ *   e con <5 carte scambia solo se sblocca una giocata decisiva nel turno
+ * - Attacchi guidati dalle probabilità esatte (calculateBlitzOdds & getSingleRollOdds):
+ *   caccia alle carte (avversari con >=3 carte e pochi territori), almeno 1 carta a turno
+ *   col miglior rapporto rischio/rendimento, disciplina ferrea post-carta e ri-valutazione
+ *   dinamica lancio per lancio per interrompere attacchi sfortunati
+ * - Spostamento post-conquista e FORTIFY dalla riserva interna "morta" più grande
+ *   verso il fronte strategico più caldo
+ * ============================================================================ */
+
+/** Numero di territori di confine (choke points) da difendere per ciascun continente */
+const CONTINENT_CHOKE_COUNT: Record<ContinentId, number> = (() => {
+  const out = {} as Record<ContinentId, number>;
+  for (const c of CONTINENTS) {
+    const tids = TERRITORIES_BY_CONTINENT[c.id];
+    let chokes = 0;
+    for (const tid of tids) {
+      if (ADJACENCY[tid].some((n) => TERRITORY_BY_ID[n].continent !== c.id)) {
+        chokes++;
+      }
+    }
+    out[c.id] = Math.max(1, chokes);
+  }
+  return out;
+})();
+
+interface EnemyContinentThreat {
+  continentId: ContinentId;
+  enemyId: string;
+  missingCount: number; // 0 = già posseduto al 100%, 1..2 = quasi completato
+  urgency: number;
+}
+
+interface ExpertContext {
+  view: PlayerGameView;
+  botId: string;
+  me: PublicPlayerView;
+  owned: TerritoryId[];
+  ownedSet: Set<TerritoryId>;
+  frontiers: TerritoryId[];
+  targetContinents: Set<ContinentId>;
+  controlledByMe: Set<ContinentId>;
+  enemyThreats: EnemyContinentThreat[];
+  /** Distanza BFS su tutta la mappa (in salti) verso un territorio nemico che rompe un continente avversario minaccioso */
+  breakHopDist: Map<TerritoryId, { hops: number; urgency: number }>;
+  /** Avversari vulnerabili ricchi di carte (>=3 carte e pochi territori) o bersaglio destroy_color */
+  eliminationTargets: Map<string, { priority: number; totalArmies: number; cardCount: number }>;
+  destroyTargetId: string | null;
+  is18Min2: boolean;
+}
+
+function viewEnemyNeighbors(
+  territories: Record<TerritoryId, TerritoryState>,
+  tid: TerritoryId,
+  botId: string
+): TerritoryId[] {
+  return ADJACENCY[tid].filter((n) => territories[n].ownerId !== botId);
+}
+
+function viewContinentOwnedCount(
+  territories: Record<TerritoryId, TerritoryState>,
+  continentId: ContinentId,
+  playerId: string
+): number {
+  const tids = TERRITORIES_BY_CONTINENT[continentId];
+  let cnt = 0;
+  for (const tid of tids) {
+    if (territories[tid].ownerId === playerId) cnt++;
+  }
+  return cnt;
+}
+
+function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext | null {
+  const me = view.players.find((p) => p.id === botId);
+  if (!me || me.eliminated) return null;
+
+  const territories = view.territories;
+  const owned = getPlayerOwnedTerritories(territories, botId);
+  const ownedSet = new Set(owned);
+  const frontiers = owned.filter((tid) => viewEnemyNeighbors(territories, tid, botId).length > 0);
+
+  const obj = view.myObjective;
+  const is18Min2 = obj?.kind === 'territories_18_min2';
+
+  let destroyTargetId: string | null = null;
+  if (obj?.kind === 'destroy_color' && obj.targetColor && !view.myObjectiveIsFallback24) {
+    const tp = view.players.find(
+      (p) => p.color === obj.targetColor && !p.eliminated && p.id !== botId
+    );
+    destroyTargetId = tp?.id ?? null;
+  }
+
+  const controlledByMe = new Set<ContinentId>();
+  for (const c of CONTINENTS) {
+    if (viewContinentOwnedCount(territories, c.id, botId) === c.expectedTerritories) {
+      controlledByMe.add(c.id);
+    }
+  }
+
+  // 1. Selezione continenti obiettivo pesata per rapporto (bonus / confini da difendere) + quota attuale
+  const targetContinents = new Set<ContinentId>();
+  if (obj?.kind === 'continents' && obj.requiredContinents) {
+    for (const c of obj.requiredContinents) {
+      targetContinents.add(c);
+    }
+    if (obj.requiresExtraContinent) {
+      let bestExtra: ContinentId | null = null;
+      let bestExtraScore = -Infinity;
+      for (const c of CONTINENTS) {
+        if (targetContinents.has(c.id)) continue;
+        const myCnt = viewContinentOwnedCount(territories, c.id, botId);
+        const share = myCnt / c.expectedTerritories;
+        const efficiency = c.bonus / CONTINENT_CHOKE_COUNT[c.id];
+        const enemyArmiesInCont = TERRITORIES_BY_CONTINENT[c.id]
+          .filter((t) => territories[t].ownerId !== botId)
+          .reduce((s, t) => s + territories[t].armies, 0);
+        const score = share * 28 + efficiency * 9 - enemyArmiesInCont * 0.7;
+        if (score > bestExtraScore) {
+          bestExtraScore = score;
+          bestExtra = c.id;
+        }
+      }
+      if (bestExtra) targetContinents.add(bestExtra);
+    }
+  } else {
+    // Scegli i continenti con miglior rapporto efficienza (bonus / confini) in cui abbiamo già una buona base
+    let bestOpportunistic: ContinentId | null = null;
+    let bestOppScore = 12; // soglia minima per puntare a un continente
+    for (const c of CONTINENTS) {
+      if (controlledByMe.has(c.id)) continue;
+      const myCnt = viewContinentOwnedCount(territories, c.id, botId);
+      const share = myCnt / c.expectedTerritories;
+      const efficiency = c.bonus / CONTINENT_CHOKE_COUNT[c.id];
+      const enemyArmiesInCont = TERRITORIES_BY_CONTINENT[c.id]
+        .filter((t) => territories[t].ownerId !== botId)
+        .reduce((s, t) => s + territories[t].armies, 0);
+      const score = share * 26 + efficiency * 8 - enemyArmiesInCont * 0.65;
+      if (share >= 0.5 || score > bestOppScore) {
+        if (share >= 0.5) targetContinents.add(c.id);
+        if (score > bestOppScore) {
+          bestOppScore = score;
+          bestOpportunistic = c.id;
+        }
+      }
+    }
+    if (bestOpportunistic) targetContinents.add(bestOpportunistic);
+  }
+
+  // 2. Identifica continenti posseduti da un avversario o a 1-2 territori dal completamento
+  const enemyThreats: EnemyContinentThreat[] = [];
+  for (const c of CONTINENTS) {
+    const tids = TERRITORIES_BY_CONTINENT[c.id];
+    for (const p of view.players) {
+      if (p.id === botId || p.eliminated) continue;
+      const cnt = viewContinentOwnedCount(territories, c.id, p.id);
+      const missing = tids.length - cnt;
+      if (missing === 0) {
+        enemyThreats.push({
+          continentId: c.id,
+          enemyId: p.id,
+          missingCount: 0,
+          urgency: 58 + c.bonus * 8,
+        });
+      } else if (missing === 1) {
+        // Se l'unico territorio mancante non è già fortemente presidiato da noi, è una minaccia imminente
+        const blocker = tids.find((t) => territories[t].ownerId !== p.id)!;
+        const myStrongBlock =
+          territories[blocker].ownerId === botId && territories[blocker].armies >= 5;
+        if (!myStrongBlock) {
+          enemyThreats.push({
+            continentId: c.id,
+            enemyId: p.id,
+            missingCount: 1,
+            urgency: 30 + c.bonus * 4.5,
+          });
+        }
+      } else if (missing === 2 && tids.length >= 6) {
+        enemyThreats.push({
+          continentId: c.id,
+          enemyId: p.id,
+          missingCount: 2,
+          urgency: 14 + c.bonus * 2.5,
+        });
+      }
+    }
+  }
+
+  // BFS multi-sorgente per trovare i confini propri più vicini a rompere i continenti avversari minacciosi
+  // (e, se l'obiettivo è destroy_color e il bersaglio non confina ancora con noi, per raggiungerlo!)
+  const breakHopDist = new Map<TerritoryId, { hops: number; urgency: number }>();
+  const bfsTargets: Array<{ nodes: TerritoryId[]; urgency: number; maxDepth: number }> = [];
+  for (const threat of enemyThreats) {
+    bfsTargets.push({
+      nodes: TERRITORIES_BY_CONTINENT[threat.continentId].filter(
+        (t) => territories[t].ownerId === threat.enemyId
+      ),
+      urgency: threat.urgency,
+      maxDepth: 4,
+    });
+  }
+  if (destroyTargetId) {
+    const destroyTerrs = getPlayerOwnedTerritories(territories, destroyTargetId);
+    if (destroyTerrs.length > 0) {
+      bfsTargets.push({
+        nodes: destroyTerrs,
+        urgency: 52,
+        maxDepth: 6,
+      });
+    }
+  }
+
+  for (const bt of bfsTargets) {
+    const dist = new Map<TerritoryId, number>();
+    const queue: TerritoryId[] = [];
+    for (const tn of bt.nodes) {
+      dist.set(tn, 0);
+      queue.push(tn);
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const d = dist.get(cur)!;
+      if (d >= bt.maxDepth) continue;
+      for (const n of ADJACENCY[cur]) {
+        if (!dist.has(n)) {
+          dist.set(n, d + 1);
+          queue.push(n);
+        }
+      }
+    }
+    for (const myFront of frontiers) {
+      const h = dist.get(myFront);
+      if (h !== undefined && h >= 1) {
+        const effUrg = bt.urgency / h;
+        const prev = breakHopDist.get(myFront);
+        if (!prev || effUrg > prev.urgency) {
+          breakHopDist.set(myFront, { hops: h, urgency: effUrg });
+        }
+      }
+    }
+  }
+
+  // 3. Caccia alle carte ed eliminazioni (usa solo cardCount, territoryCount e totalArmies pubblici!)
+  const myAttackingSurplus = frontiers.reduce(
+    (s, t) => s + Math.max(0, territories[t].armies - 1),
+    0
+  );
+  const eliminationTargets = new Map<
+    string,
+    { priority: number; totalArmies: number; cardCount: number }
+  >();
+  for (const p of view.players) {
+    if (p.id === botId || p.eliminated) continue;
+    const isDestroyGoal = destroyTargetId === p.id;
+    const richInCards = p.cardCount >= 3 && p.territoryCount <= 3;
+    const lastStandWithCards = p.territoryCount === 1 && p.cardCount >= 1;
+
+    if (!isDestroyGoal && !richInCards && !lastStandWithCards) continue;
+
+    const feasible = myAttackingSurplus + me.reserveArmies >= p.totalArmies * 1.25 + 2;
+    if (feasible || isDestroyGoal) {
+      let priority = p.cardCount * 11 - p.territoryCount * 5;
+      if (isDestroyGoal) priority += 65;
+      if (richInCards) priority += 26;
+      if (p.territoryCount === 1) priority += 22;
+      eliminationTargets.set(p.id, {
+        priority: Math.max(12, priority),
+        totalArmies: p.totalArmies,
+        cardCount: p.cardCount,
+      });
+    }
+  }
+
+  return {
+    view,
+    botId,
+    me,
+    owned,
+    ownedSet,
+    frontiers,
+    targetContinents,
+    controlledByMe,
+    enemyThreats,
+    breakHopDist,
+    eliminationTargets,
+    destroyTargetId,
+    is18Min2,
+  };
+}
+
+/** Valore strategico di una frontiera posseduta da expert (per rinforzi e spostamento strategico) */
+function scoreExpertFrontier(ctx: ExpertContext, tid: TerritoryId): number {
+  const territories = ctx.view.territories;
+  const enemies = viewEnemyNeighbors(territories, tid, ctx.botId);
+  if (enemies.length === 0) return 0;
+
+  let score = 6;
+  const myArmies = territories[tid].armies;
+  const myCont = TERRITORY_BY_ID[tid].continent;
+  const myContMeta = CONTINENT_BY_ID[myCont];
+  const myContEff = myContMeta.bonus / CONTINENT_CHOKE_COUNT[myCont];
+
+  // Difesa choke-point di un continente già controllato al 100%
+  if (ctx.controlledByMe.has(myCont)) {
+    const maxAdjEnemy = Math.max(...enemies.map((e) => territories[e].armies));
+    // Con difesa italiana a 3 dadi basta ~85% delle truppe nemiche + 1 per reggere bene
+    const needed = Math.ceil(maxAdjEnemy * 0.85) + 1;
+    if (myArmies < needed) {
+      score += 34 + myContMeta.bonus * 4 + (needed - myArmies) * 3;
+    } else {
+      score += 8 + myContMeta.bonus;
+    }
+  } else if (ctx.targetContinents.has(myCont)) {
+    const share =
+      viewContinentOwnedCount(territories, myCont, ctx.botId) /
+      myContMeta.expectedTerritories;
+    score += 14 + share * 22 + myContEff * 6;
+  }
+
+  // Avvicinamento BFS per rompere un continente avversario
+  const breakInfo = ctx.breakHopDist.get(tid);
+  if (breakInfo) {
+    score += breakInfo.urgency;
+  }
+
+  // Valuta i bersagli nemici direttamente adiacenti
+  for (const eTid of enemies) {
+    const eState = territories[eTid];
+    const eCont = TERRITORY_BY_ID[eTid].continent;
+    const eContMeta = CONTINENT_BY_ID[eCont];
+
+    if (ctx.targetContinents.has(eCont)) {
+      const myCnt = viewContinentOwnedCount(territories, eCont, ctx.botId);
+      const missing = eContMeta.expectedTerritories - myCnt;
+      const eff = eContMeta.bonus / CONTINENT_CHOKE_COUNT[eCont];
+      score += (missing === 1 ? 34 : 18) + eff * 6;
+    }
+
+    const elim = ctx.eliminationTargets.get(eState.ownerId);
+    if (elim) {
+      score += elim.priority;
+    }
+
+    // Bonus se concentrare armate qui porta la probabilità Blitz sopra la soglia critica (70%)
+    const currentWin = calculateBlitzOdds(myArmies, eState.armies).winProbability;
+    const boostedWin = calculateBlitzOdds(
+      myArmies + Math.max(3, ctx.me.reserveArmies),
+      eState.armies
+    ).winProbability;
+    if (currentWin < 0.68 && boostedWin >= 0.68) {
+      score += 16;
+    }
+  }
+
+  // Concentra su una punta di sfondamento evitando però stack inutilmente giganteschi fronte a nemici da 1 armata
+  const totalAdjEnemyArmies = enemies.reduce((s, e) => s + territories[e].armies, 0);
+  if (myArmies > totalAdjEnemyArmies * 2.5 + 8) {
+    score -= (myArmies - totalAdjEnemyArmies) * 0.8;
+  }
+
+  return score;
+}
+
+function pickExpertReinforceTerritory(ctx: ExpertContext): {
+  territory: TerritoryId;
+  count: number;
+} {
+  const territories = ctx.view.territories;
+  const reserve = ctx.me.reserveArmies;
+
+  // Regola speciale obiettivo 18 territori con >= 2 armate:
+  // quando vicino alla soglia (>=15 territori posseduti), porta a 2 armate i territori a 1 più difendibili!
+  if (ctx.is18Min2) {
+    const with2 = ctx.owned.filter((t) => territories[t].armies >= 2).length;
+    const at1 = ctx.owned.filter((t) => territories[t].armies === 1);
+    if (ctx.owned.length >= 16 && with2 + reserve >= 17 && at1.length > 0) {
+      // Prioritizza quelli difendibili (interni o con nemici deboli adiacenti) così restano a >= 2
+      at1.sort((a, b) => {
+        const threatA = viewEnemyNeighbors(territories, a, ctx.botId).reduce(
+          (s, e) => s + territories[e].armies,
+          0
+        );
+        const threatB = viewEnemyNeighbors(territories, b, ctx.botId).reduce(
+          (s, e) => s + territories[e].armies,
+          0
+        );
+        return threatA - threatB;
+      });
+      return { territory: at1[0], count: 1 };
+    }
+  }
+
+  // Zero sprechi sui territori interni: usa SOLO le frontiere (fallback a owned[0] solo se possiede 100% mappa)
+  const candidates = ctx.frontiers.length > 0 ? ctx.frontiers : ctx.owned;
+  let bestTid = candidates[0];
+  let bestScore = -Infinity;
+
+  for (const tid of candidates) {
+    const sc = scoreExpertFrontier(ctx, tid);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestTid = tid;
+    }
+  }
+
+  const count = Math.min(reserve, Math.max(1, Math.ceil(reserve / 2)));
+  return { territory: bestTid, count };
+}
+
+/** Seleziona il Tris ottimo per expert: massimizza base + 2*posseduti e conserva il Jolly a parità (o quasi) */
+function pickExpertTris(
+  handIds: readonly string[],
+  ownedSet: ReadonlySet<TerritoryId>,
+  mandatory: boolean
+): { cardIds: [string, string, string]; evaluation: TrisEvaluation } | null {
+  const combos = findValidTrisCombinations(handIds, ownedSet);
+  if (combos.length === 0) return null;
+
+  combos.sort((a, b) => {
+    const aJokers = a.cardIds.filter((id) => CARD_BY_ID[id]?.symbol === 'joker').length;
+    const bJokers = b.cardIds.filter((id) => CARD_BY_ID[id]?.symbol === 'joker').length;
+    // Se non è obbligato (<5 carte), penalizza leggermente di più il consumo del Jolly (35 punti ~= 3.5 armate)
+    const jokerPenalty = mandatory ? 8 : 25;
+    const scoreA =
+      a.evaluation.totalArmies * 10 +
+      a.evaluation.territoryBonusArmies * 3 -
+      aJokers * jokerPenalty;
+    const scoreB =
+      b.evaluation.totalArmies * 10 +
+      b.evaluation.territoryBonusArmies * 3 -
+      bJokers * jokerPenalty;
+    return scoreB - scoreA;
+  });
+
+  return combos[0];
+}
+
+function shouldPlayExpertTrisNow(
+  ctx: ExpertContext,
+  bestTris: { cardIds: [string, string, string]; evaluation: TrisEvaluation }
+): boolean {
+  const handCount = ctx.view.myHand.length;
+  if (handCount >= 5) return true; // Obbligatorio da regolamento
+
+  const gain = bestTris.evaluation.totalArmies;
+  const territories = ctx.view.territories;
+  const bestFrontArmies =
+    ctx.frontiers.length > 0
+      ? Math.max(...ctx.frontiers.map((t) => territories[t].armies))
+      : 1;
+  const effectiveStack = bestFrontArmies + ctx.me.reserveArmies + gain;
+
+  // 1) Consente di rompere in questo turno un continente avversario attivo o imminente a portata (<= 2 salti)?
+  const canStrikeThreatSoon = Array.from(ctx.breakHopDist.values()).some((b) => b.hops <= 2);
+  if (ctx.enemyThreats.some((th) => th.missingCount <= 1) && canStrikeThreatSoon) {
+    return true;
+  }
+
+  // 2) Consente di eliminare un giocatore ricco di carte (>=3 carte) o il bersaglio dell'obiettivo?
+  if (ctx.eliminationTargets.size > 0) {
+    return true;
+  }
+
+  // 3) Consente verosimilmente di chiudere un proprio continente obiettivo in questo turno?
+  for (const cId of ctx.targetContinents) {
+    if (ctx.controlledByMe.has(cId)) continue;
+    const tids = TERRITORIES_BY_CONTINENT[cId];
+    const enemyInCont = tids.filter((t) => territories[t].ownerId !== ctx.botId);
+    const enemyArmies = enemyInCont.reduce((s, t) => s + territories[t].armies, 0);
+    if (
+      enemyInCont.length <= 3 &&
+      calculateBlitzOdds(effectiveStack, enemyArmies + enemyInCont.length - 1).winProbability >= 0.62
+    ) {
+      return true;
+    }
+  }
+
+  // 4) Consente di vincere subito per 24 territori o 18x2?
+  if (
+    (ctx.view.myObjective?.kind === 'territories_24' || ctx.view.myObjectiveIsFallback24) &&
+    ctx.owned.length >= 21
+  ) {
+    return true;
+  }
+  if (ctx.is18Min2 && ctx.owned.length >= 16) {
+    return true;
+  }
+
+  // 5) Se siamo gravemente sotto-armati rispetto alla media tavolo, o in dominio schiacciante per chiudere la partita, incassa un tris ricco (>=8)
+  const alivePlayers = ctx.view.players.filter((p) => !p.eliminated);
+  const totalTableArmies = alivePlayers.reduce((s, p) => s + p.totalArmies, 0);
+  const avgTableArmies = totalTableArmies / Math.max(1, alivePlayers.length);
+  const usesJoker = bestTris.cardIds.some((id) => CARD_BY_ID[id]?.symbol === 'joker');
+
+  if (ctx.me.totalArmies + ctx.me.reserveArmies < avgTableArmies * 0.75 && gain >= 8) {
+    return true;
+  }
+  if (ctx.me.totalArmies > totalTableArmies * 0.5 && gain >= 8 && !usesJoker) {
+    return true;
+  }
+
+  // Altrimenti attendi (conservando carte e Jolly per una combinazione migliore o il turno decisivo)
+  return false;
+}
+
+/** Verifica se conquistare `to` completerebbe istantaneamente l'Obiettivo Segreto del bot */
+function wouldConquestWinImmediately(
+  ctx: ExpertContext,
+  from: TerritoryId,
+  to: TerritoryId
+): boolean {
+  const territories = ctx.view.territories;
+  const defId = territories[to].ownerId;
+  const defPlayer = ctx.view.players.find((p) => p.id === defId);
+  const eliminatesDef = defPlayer?.territoryCount === 1;
+  const newOwnedCount = ctx.owned.length + 1;
+
+  if (newOwnedCount >= TERRITORIES.length) return true;
+
+  const obj = ctx.view.myObjective;
+  if (!obj) return false;
+
+  if (obj.kind === 'territories_24' || (obj.kind === 'destroy_color' && ctx.view.myObjectiveIsFallback24)) {
+    return newOwnedCount >= 24;
+  }
+  if (obj.kind === 'destroy_color' && ctx.destroyTargetId === defId && eliminatesDef) {
+    return true;
+  }
+  if (obj.kind === 'territories_18_min2') {
+    const curWith2 = ctx.owned.filter((t) => territories[t].armies >= 2).length;
+    // Se su `from` abbiamo >= 4 armate possiamo lasciare >=2 su `from` e portare >=2 su `to` (+1 territorio >=2!)
+    return territories[from].armies >= 4 && curWith2 + 1 >= 18;
+  }
+  if (obj.kind === 'continents' && obj.requiredContinents) {
+    const toCont = TERRITORY_BY_ID[to].continent;
+    const controlledAfter = new Set(ctx.controlledByMe);
+    const inToCont = TERRITORIES_BY_CONTINENT[toCont];
+    if (inToCont.every((t) => t === to || territories[t].ownerId === ctx.botId)) {
+      controlledAfter.add(toCont);
+    }
+    if (!obj.requiredContinents.every((c) => controlledAfter.has(c))) return false;
+    if (obj.requiresExtraContinent) {
+      return controlledAfter.size >= obj.requiredContinents.length + 1;
+    }
+    return true;
+  }
+  return false;
+}
+
+function chooseExpertBotAction(view: PlayerGameView, botId: string): GameAction | null {
+  const ctx = buildExpertContext(view, botId);
+  if (!ctx) return null;
+  const territories = view.territories;
+
+  switch (view.phase) {
+    case 'INITIAL_PLACEMENT': {
+      const maxSlice =
+        view.settings.initialPlacementMode === 'simultaneous'
+          ? Math.min(3, ctx.me.reserveArmies)
+          : Math.min(3 - view.initialPlacedThisSlice, ctx.me.reserveArmies);
+      if (maxSlice <= 0) return null;
+      const pick = pickExpertReinforceTerritory(ctx);
+      return {
+        type: 'PLACE_INITIAL',
+        territory: pick.territory,
+        count: Math.min(maxSlice, Math.max(1, pick.count)),
+      };
+    }
+
+    case 'REINFORCE': {
+      const handIds = view.myHand.map((c) => c.id);
+      const bestTris = pickExpertTris(handIds, ctx.ownedSet, handIds.length >= 5);
+
+      if (bestTris && shouldPlayExpertTrisNow(ctx, bestTris)) {
+        return { type: 'TRADE_CARDS', cardIds: bestTris.cardIds };
+      }
+
+      if (ctx.me.reserveArmies > 0) {
+        const pick = pickExpertReinforceTerritory(ctx);
+        return {
+          type: 'PLACE_REINFORCEMENT',
+          territory: pick.territory,
+          count: Math.min(ctx.me.reserveArmies, Math.max(1, pick.count)),
+        };
+      }
+
+      return { type: 'END_REINFORCE' };
+    }
+
+    case 'ATTACK': {
+      let bestAttack: {
+        from: TerritoryId;
+        to: TerritoryId;
+        dice: 1 | 2 | 3;
+        score: number;
+      } | null = null;
+
+      // Per 18 territori x 2 armate manteniamo almeno 2 armate sulla partenza quando siamo vicini all'obiettivo
+      const preferKeepTwo = ctx.is18Min2 && ctx.owned.length >= 15;
+
+      for (const from of ctx.frontiers) {
+        const fromArmies = territories[from].armies;
+        if (fromArmies < 2) continue;
+
+        const fromCont = TERRITORY_BY_ID[from].continent;
+        const holdingFullContHere = ctx.controlledByMe.has(fromCont);
+
+        for (const to of ADJACENCY[from]) {
+          const toState = territories[to];
+          if (toState.ownerId === botId) continue;
+
+          const toArmies = toState.armies;
+          const dice = maxAttackerDice(fromArmies) as 1 | 2 | 3;
+          const defDice = maxDefenderDice(toArmies) as 1 | 2 | 3;
+          const instantWin = wouldConquestWinImmediately(ctx, from, to);
+
+          if (!instantWin && fromArmies < 3) continue;
+          if (!instantWin && preferKeepTwo && fromArmies < 4) continue;
+
+          const minStop = !instantWin && preferKeepTwo ? 2 : 1;
+          const blitzOdds = calculateBlitzOdds(fromArmies, toArmies, {
+            maxAttackerDiceChosen: dice,
+            stopAtArmies: minStop,
+          });
+          const singleOdds = getSingleRollOdds(dice, defDice);
+
+          const toCont = TERRITORY_BY_ID[to].continent;
+          const toContMeta = CONTINENT_BY_ID[toCont];
+          const toContEff = toContMeta.bonus / CONTINENT_CHOKE_COUNT[toCont];
+
+          const enemyThreatOnTo = ctx.enemyThreats.find(
+            (th) => th.continentId === toCont && th.enemyId === toState.ownerId
+          );
+          const breaksOwnedEnemyCont = Boolean(
+            enemyThreatOnTo && enemyThreatOnTo.missingCount === 0
+          );
+          const blocksNearEnemyCont = Boolean(
+            enemyThreatOnTo && enemyThreatOnTo.missingCount <= 2
+          );
+
+          const myInToCont = viewContinentOwnedCount(territories, toCont, botId);
+          const completesOwnCont = myInToCont === toContMeta.expectedTerritories - 1;
+          const advancesTargetCont = ctx.targetContinents.has(toCont);
+
+          const defPlayer = view.players.find((p) => p.id === toState.ownerId);
+          const eliminatesDefender = defPlayer?.territoryCount === 1;
+          const elimInfo = ctx.eliminationTargets.get(toState.ownerId);
+          const isCardHuntOrElim = Boolean(eliminatesDefender || elimInfo);
+
+          const advancesTerritoryCountGoal =
+            ctx.view.myObjective?.kind === 'territories_24' ||
+            ctx.view.myObjectiveIsFallback24 ||
+            ctx.is18Min2;
+
+          const totalAliveArmies = view.players
+            .filter((p) => !p.eliminated)
+            .reduce((s, p) => s + p.totalArmies, 0);
+          const dominantTableLead = ctx.me.totalArmies > totalAliveArmies * 0.52;
+
+          // Verifica se conquistare `to` ci avvicina lungo il percorso BFS a un continente nemico da rompere o al bersaglio destroy_color
+          const fromBreak = ctx.breakHopDist.get(from);
+          const stepsTowardBreakOrDestroy = Boolean(
+            fromBreak && fromBreak.hops >= 2 && fromBreak.urgency >= 18
+          );
+
+          // Valutazione soglia di probabilità esatta in base allo scopo strategico
+          let minRequiredWinProb = 0.68;
+          if (instantWin) {
+            minRequiredWinProb = 0.25;
+          } else if (breaksOwnedEnemyCont) {
+            minRequiredWinProb = 0.48;
+          } else if (eliminatesDefender && (defPlayer?.cardCount ?? 0) >= 2) {
+            minRequiredWinProb = 0.5;
+          } else if (completesOwnCont) {
+            minRequiredWinProb = 0.56;
+          } else if (!view.conqueredThisTurn) {
+            // Almeno 1 carta a turno: accetta il bersaglio più economico sopra 54%
+            minRequiredWinProb = 0.54;
+          } else {
+            // DISCIPLINA POST-CARTA: una volta presa la carta, attacca SOLO per obiettivi concreti!
+            const hasConcreteGoal =
+              breaksOwnedEnemyCont ||
+              blocksNearEnemyCont ||
+              completesOwnCont ||
+              advancesTargetCont ||
+              isCardHuntOrElim ||
+              stepsTowardBreakOrDestroy ||
+              (advancesTerritoryCountGoal && blitzOdds.winProbability >= 0.78) ||
+              (dominantTableLead && blitzOdds.winProbability >= 0.8);
+
+            if (!hasConcreteGoal) continue;
+            minRequiredWinProb = advancesTargetCont || isCardHuntOrElim ? 0.62 : 0.72;
+          }
+
+          if (blitzOdds.winProbability < minRequiredWinProb) {
+            continue;
+          }
+
+          // Non sguarnire un choke-point di un continente già posseduto se altri nemici pesanti confinano con `from`
+          if (holdingFullContHere && !instantWin && !breaksOwnedEnemyCont) {
+            const otherEnemyThreat = viewEnemyNeighbors(territories, from, botId)
+              .filter((e) => e !== to)
+              .reduce((s, e) => s + territories[e].armies, 0);
+            if (blitzOdds.expectedSurvivingAttArmies < otherEnemyThreat * 0.8 + 2) {
+              continue;
+            }
+          }
+
+          // Punteggio guidato da winProbability, perdite attese ed effetto strategico
+          let score =
+            blitzOdds.winProbability * 45 -
+            blitzOdds.expectedAttLosses * 4.2 +
+            (singleOdds.expectedDefenderLosses - singleOdds.expectedAttackerLosses) * 6;
+
+          if (instantWin) score += 500;
+          if (!view.conqueredThisTurn) {
+            // Rapporto rendimento/costo per la conquista della carta del turno
+            score += (26 * blitzOdds.winProbability) / Math.max(0.6, blitzOdds.expectedAttLosses);
+          }
+          if (breaksOwnedEnemyCont) {
+            score += 65 + toContMeta.bonus * 7;
+          } else if (blocksNearEnemyCont && enemyThreatOnTo) {
+            score += enemyThreatOnTo.urgency;
+          }
+          if (completesOwnCont) {
+            score += 52 + toContMeta.bonus * 5 + toContEff * 6;
+          } else if (advancesTargetCont) {
+            score += 20 + (myInToCont / toContMeta.expectedTerritories) * 20 + toContEff * 5;
+          }
+          if (eliminatesDefender) {
+            score += 55 + (defPlayer?.cardCount ?? 0) * 14;
+          } else if (elimInfo) {
+            score += elimInfo.priority;
+          }
+
+          if (!bestAttack || score > bestAttack.score) {
+            bestAttack = { from, to, dice, score };
+          }
+        }
+      }
+
+      if (bestAttack) {
+        // Esegue un lancio singolo alla volta così dopo ogni round ricalcola calculateBlitzOdds
+        // e interrompe immediatamente l'attacco se una serie sfortunata di dadi rende sconveniente proseguire!
+        return {
+          type: 'ATTACK',
+          from: bestAttack.from,
+          to: bestAttack.to,
+          dice: bestAttack.dice,
+          blitz: false,
+        };
+      }
+
+      return { type: 'END_ATTACK' };
+    }
+
+    case 'CONQUEST_MOVE': {
+      const pc = view.pendingConquest;
+      if (!pc) return null;
+
+      const fromEnemies = viewEnemyNeighbors(territories, pc.from, botId);
+      const toEnemies = viewEnemyNeighbors(territories, pc.to, botId);
+      const totalPool = territories[pc.from].armies;
+
+      let count = pc.maxArmies;
+
+      if (ctx.is18Min2 && totalPool - pc.minArmies >= 2) {
+        if (fromEnemies.length === 0) {
+          count = Math.max(pc.minArmies, Math.min(pc.maxArmies, totalPool - 2));
+        } else if (toEnemies.length === 0) {
+          count = Math.max(pc.minArmies, Math.min(pc.maxArmies, 2));
+        } else {
+          const fThreat = fromEnemies.reduce((s, e) => s + territories[e].armies, 0);
+          const tThreat = toEnemies.reduce((s, e) => s + territories[e].armies, 0);
+          const desired =
+            fThreat + tThreat > 0
+              ? Math.round(((totalPool - 2) * tThreat) / (fThreat + tThreat)) + 1
+              : pc.minArmies;
+          count = Math.max(pc.minArmies, Math.min(totalPool - 2, desired));
+        }
+      } else if (fromEnemies.length === 0) {
+        // L'origine è diventata interna (zero confini nemici): sposta tutte le armate avanzabili (armies - 1)!
+        count = pc.maxArmies;
+      } else if (toEnemies.length === 0) {
+        // Il territorio conquistato è chiuso e sicuro: lascia il minimo indispensabile
+        count = pc.minArmies;
+      } else {
+        // Entrambi sul fronte: verifica se da `to` possiamo proseguire una catena d'attacco vantaggiosa
+        const hasChainTargetOnTo = toEnemies.some((eTid) => {
+          const eSt = territories[eTid];
+          const eCont = TERRITORY_BY_ID[eTid].continent;
+          const chainGoal =
+            ctx.targetContinents.has(eCont) ||
+            ctx.eliminationTargets.has(eSt.ownerId) ||
+            ctx.enemyThreats.some((th) => th.continentId === eCont && th.enemyId === eSt.ownerId);
+          return (
+            chainGoal &&
+            calculateBlitzOdds(pc.maxArmies, eSt.armies).winProbability >= 0.62
+          );
+        });
+
+        const fThreat = fromEnemies.reduce((s, e) => s + territories[e].armies, 0);
+        const tThreat = toEnemies.reduce((s, e) => s + territories[e].armies, 0);
+
+        if (hasChainTargetOnTo && !ctx.controlledByMe.has(TERRITORY_BY_ID[pc.from].continent)) {
+          // Spingi avanti lasciando una guardia minima proporzionata su `from`
+          const guard = Math.min(totalPool - pc.minArmies, Math.max(1, Math.ceil(fThreat * 0.5)));
+          count = Math.max(pc.minArmies, Math.min(pc.maxArmies, totalPool - guard));
+        } else {
+          const fScore = scoreExpertFrontier(ctx, pc.from) + fThreat * 2.5;
+          const tScore = scoreExpertFrontier(ctx, pc.to) + tThreat * 2.5;
+          const ratio = tScore / Math.max(1, fScore + tScore);
+          const desired = Math.round((totalPool - 1) * ratio);
+          count = Math.max(pc.minArmies, Math.min(pc.maxArmies, desired));
+        }
+      }
+
+      count = Math.max(pc.minArmies, Math.min(pc.maxArmies, count));
+      return { type: 'MOVE_AFTER_CONQUEST', count };
+    }
+
+    case 'FORTIFY': {
+      if (view.fortifyUsedThisTurn) {
+        return { type: 'END_TURN' };
+      }
+
+      const minKeep = ctx.is18Min2 ? 2 : 1;
+
+      // Distanza BFS lungo i territori posseduti verso le frontiere strategiche
+      const frontScoreMap = new Map<TerritoryId, number>();
+      const bfsDist = new Map<TerritoryId, number>();
+      const queue: TerritoryId[] = [];
+
+      for (const fTid of ctx.frontiers) {
+        const sc = scoreExpertFrontier(ctx, fTid);
+        frontScoreMap.set(fTid, sc);
+        bfsDist.set(fTid, 0);
+        queue.push(fTid);
+      }
+
+      let head = 0;
+      while (head < queue.length) {
+        const cur = queue[head++];
+        const d = bfsDist.get(cur)!;
+        const curScore = frontScoreMap.get(cur) ?? 0;
+        for (const n of ADJACENCY[cur]) {
+          if (territories[n].ownerId !== botId) continue;
+          const prevD = bfsDist.get(n);
+          if (prevD === undefined) {
+            bfsDist.set(n, d + 1);
+            frontScoreMap.set(n, curScore * 0.92);
+            queue.push(n);
+          } else if (prevD === d + 1) {
+            // A parità di distanza BFS, eredita il valore del fronte migliore raggiungibile
+            const prevSc = frontScoreMap.get(n) ?? 0;
+            if (curScore * 0.92 > prevSc) {
+              frontScoreMap.set(n, curScore * 0.92);
+            }
+          }
+        }
+      }
+
+      let bestMove: { from: TerritoryId; to: TerritoryId; count: number; score: number } | null =
+        null;
+
+      // 1) Priorità massima: sposta la riserva "morta" più grande (territorio interno con > minKeep armate)
+      //    verso il fronte adiacente di maggior valore strategico (o lungo il passo BFS che ci porta lì)
+      for (const from of ctx.owned) {
+        const armies = territories[from].armies;
+        if (armies <= minKeep) continue;
+        const movable = armies - minKeep;
+        const isInterior = viewEnemyNeighbors(territories, from, botId).length === 0;
+        const fromDist = bfsDist.get(from) ?? 99;
+
+        if (isInterior) {
+          for (const to of ADJACENCY[from]) {
+            if (territories[to].ownerId !== botId) continue;
+            const toDist = bfsDist.get(to) ?? 99;
+            const toFrontVal = frontScoreMap.get(to) ?? 0;
+
+            if (toDist < fromDist) {
+              const score = movable * 40 + toFrontVal * 0.8 + (fromDist - toDist) * 18;
+              if (!bestMove || score > bestMove.score) {
+                bestMove = { from, to, count: movable, score };
+              }
+            }
+          }
+        } else {
+          // 2) Fallback: se non ci sono riserve interne morte, sposta surplus da un confine molto tranquillo a un fronte critico adiacente
+          const fromVal = frontScoreMap.get(from) ?? 0;
+          const fromEnemySum = viewEnemyNeighbors(territories, from, botId).reduce(
+            (s, e) => s + territories[e].armies,
+            0
+          );
+          const safeSurplus = armies - Math.max(minKeep, fromEnemySum + 2);
+          if (safeSurplus < 2) continue;
+
+          for (const to of ADJACENCY[from]) {
+            if (territories[to].ownerId !== botId) continue;
+            const toVal = frontScoreMap.get(to) ?? 0;
+            if (toVal > fromVal + 24) {
+              const score = safeSurplus * 8 + (toVal - fromVal);
+              if (!bestMove || score > bestMove.score) {
+                bestMove = { from, to, count: safeSurplus, score };
+              }
+            }
+          }
+        }
+      }
+
+      if (bestMove && bestMove.count >= 1) {
+        return {
+          type: 'FORTIFY',
+          from: bestMove.from,
+          to: bestMove.to,
+          count: bestMove.count,
+        };
+      }
+
+      return { type: 'SKIP_FORTIFY' };
+    }
+
+    default:
+      return null;
+  }
+}
+
 /**
- * Calcola la prossima azione per un giocatore controllato dall'IA (`easy` | `medium` | `hard`).
+ * Calcola la prossima azione per un giocatore controllato dall'IA (`easy` | `medium` | `hard` | `expert`).
  * Ritorna `null` se non spetta a `botId` agire in questo momento.
  */
 export function chooseBotAction(
@@ -949,6 +1888,10 @@ export function chooseBotAction(
       return { type: 'CONFIRM_INITIAL_PLACEMENT' };
     }
     if (difficulty === 'easy') return chooseEasyBotAction(state, botId, effectiveRng);
+    if (difficulty === 'expert') {
+      // Zero trucchi: expert riceve esclusivamente la propria PlayerGameView filtrata!
+      return chooseExpertBotAction(createPlayerView(state, botId), botId);
+    }
     if (difficulty === 'hard') return chooseHardBotAction(state, botId);
     return chooseMediumBotAction(state, botId);
   }
@@ -956,6 +1899,10 @@ export function chooseBotAction(
   if (state.currentTurnPlayerId !== botId) return null;
 
   if (difficulty === 'easy') return chooseEasyBotAction(state, botId, effectiveRng);
+  if (difficulty === 'expert') {
+    // Zero trucchi: expert riceve esclusivamente la propria PlayerGameView filtrata!
+    return chooseExpertBotAction(createPlayerView(state, botId), botId);
+  }
   if (difficulty === 'hard') return chooseHardBotAction(state, botId);
   return chooseMediumBotAction(state, botId);
 }

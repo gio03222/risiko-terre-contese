@@ -952,6 +952,31 @@ export const TableSettingsModal: React.FC<{
             </button>
           </div>
 
+          {/* Toggle percentuali di attacco */}
+          <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-white">Mostra percentuali di attacco</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Calcolo esatto (regole italiane 3 dadi difesa) per singolo lancio e conquista Blitz.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdatePrefs({
+                  showAttackOdds: !prefs.showAttackOdds,
+                })
+              }
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border shrink-0 transition ${
+                prefs.showAttackOdds
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-300'
+              }`}
+            >
+              {prefs.showAttackOdds ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
           <div className="px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 flex items-start gap-2">
             <Shield className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
             <span>

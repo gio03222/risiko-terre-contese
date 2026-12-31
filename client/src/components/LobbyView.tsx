@@ -262,6 +262,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     easy: 'Facile',
     medium: 'Medio',
     hard: 'Difficile',
+    expert: 'Estremo',
   };
 
   const BOT_SPEED_OPTIONS: Array<{ value: BotSpeed; label: string }> = [
@@ -605,8 +606,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
                     <div className="flex items-center gap-2">
                       {seat.isBot && (
-                        <div className="flex items-center rounded-lg bg-slate-900 border border-slate-700 p-0.5">
-                          {(['easy', 'medium', 'hard'] as const).map((diff) => {
+                        <div className="flex flex-wrap items-center rounded-lg bg-slate-900 border border-slate-700 p-0.5 gap-0.5">
+                          {(['easy', 'medium', 'hard', 'expert'] as const).map((diff) => {
                             const activeDiff = (seat.botDifficulty ?? 'medium') === diff;
                             return (
                               <button
@@ -614,17 +615,22 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                                 type="button"
                                 disabled={!isHost}
                                 onClick={() => onSetBotDifficulty(seat.seatId, diff)}
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
                                   activeDiff
-                                    ? diff === 'hard'
-                                      ? 'bg-rose-500 text-white'
-                                      : diff === 'easy'
-                                        ? 'bg-emerald-400 text-slate-950'
-                                        : 'bg-sky-400 text-slate-950'
-                                    : 'text-slate-400 hover:text-slate-200'
+                                    ? diff === 'expert'
+                                      ? 'bg-gradient-to-r from-purple-600 to-amber-500 text-white shadow-sm ring-1 ring-amber-300/60'
+                                      : diff === 'hard'
+                                        ? 'bg-rose-500 text-white'
+                                        : diff === 'easy'
+                                          ? 'bg-emerald-400 text-slate-950'
+                                          : 'bg-sky-400 text-slate-950'
+                                    : diff === 'expert'
+                                      ? 'text-amber-300/80 hover:text-amber-200'
+                                      : 'text-slate-400 hover:text-slate-200'
                                 } ${!isHost ? 'opacity-65 cursor-not-allowed' : ''}`}
                               >
-                                {BOT_DIFFICULTY_LABELS[diff]}
+                                {diff === 'expert' && <Crown className="w-3 h-3 shrink-0" />}
+                                <span>{BOT_DIFFICULTY_LABELS[diff]}</span>
                               </button>
                             );
                           })}

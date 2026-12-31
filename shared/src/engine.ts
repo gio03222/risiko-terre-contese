@@ -1,5 +1,5 @@
 import { evaluateTris, hasValidTris, shuffleArray } from './cards.js';
-import { maxAttackerDice, maxDefenderDice, rollAndResolveCombat } from './combat.js';
+import { maxAttackerDice, maxDefenderDice, resolveSingleRoll } from './combat.js';
 import { areAdjacent } from './map/adjacency.js';
 import { TERRITORY_BY_ID, type TerritoryId } from './map/territories.js';
 import {
@@ -215,7 +215,7 @@ function executeSingleCombatRoll(
   const attacker = state.players[attackerId];
   const defender = state.players[defenderId];
 
-  const outcome = rollAndResolveCombat(attDice, defDice, rng);
+  const outcome = resolveSingleRoll(attDice, defDice, rng);
   fromTerr.armies -= outcome.attackerLosses;
   toTerr.armies -= outcome.defenderLosses;
 
@@ -272,7 +272,8 @@ function executeSingleCombatRoll(
     }
   }
 
-  const minMove = attDice;
+  // minMove è SEMPRE e SOLO il numero effettivo di dadi lanciati dall'attaccante nell'ultimo lancio vincente
+  const minMove = outcome.attackerRolls.length;
   const maxMove = fromTerr.armies - 1;
 
   // Verifica se l'obiettivo (non dipendente dalla distribuzione >=2 armate) è già stato raggiunto istantaneamente
@@ -768,66 +769,72 @@ export function applyAction(
       }
 
       const defender = state.players[toTerr.ownerId];
+      const maxDiceChosen = action.dice;
+      const stopAtArmies = action.blitz
+        ? Math.max(1, Math.trunc(action.blitzStopAtArmies ?? 1))
+        : 1;
 
-      // Se il difensore ha scelta manuale attiva (ed è umano, connesso e con >= 2 armate):
-      // fermiamo anche l'eventuale blitz al singolo lancio chiedendo i dadi al difensore (timer 15s)
-      if (shouldRequireManualDefense(defender, toTerr.armies)) {
-        const maxDef = maxDefenderDice(toTerr.armies) as 2 | 3;
-        const pendingDefense = {
-          from: action.from,
-          to: action.to,
-          attackerId: actorId,
-          defenderId: defender.id,
-          attackerDice: action.dice,
-          maxDefenderDice: maxDef,
-          blitzRequested: Boolean(action.blitz),
-          deadlineMs: nowMs + DEFENSE_CHOICE_TIMEOUT_MS,
+      if (action.blitz && fromTerr.armies <= stopAtArmies) {
+        return {
+          ok: false,
+          error: `Il territorio ha già ${fromTerr.armies} armate (soglia di arresto Blitz: ≤ ${stopAtArmies}).`,
         };
-        state.pendingDefense = pendingDefense;
-        state.phase = 'DEFENSE_CHOICE';
-        events.push({ type: 'DEFENSE_REQUESTED', pendingDefense });
-        return { ok: true, state, events };
       }
 
-      // Difesa automatica al massimo consentito (min(3, armate))
-      if (!action.blitz) {
-        const defDice = maxDefenderDice(toTerr.armies) as 1 | 2 | 3;
+      // Ciclo unificato per Lancio Singolo (maxRolls = 1) e Blitz (maxRolls = 500):
+      // ad ogni iterazione ricalcola i dadi effettivi rispettando action.dice scelto dall'utente,
+      // controlla eventuale difesa manuale e lancia dadi freschi tramite executeSingleCombatRoll -> resolveSingleRoll.
+      const maxRolls = action.blitz ? 500 : 1;
+      let rollsExecuted = 0;
+
+      while (
+        rollsExecuted < maxRolls &&
+        state.phase === 'ATTACK' &&
+        state.territories[action.from].ownerId === actorId &&
+        state.territories[action.to].ownerId === defender.id &&
+        state.territories[action.from].armies > stopAtArmies &&
+        state.territories[action.from].armies >= 2 &&
+        state.territories[action.to].armies >= 1
+      ) {
+        const curFromArmies = state.territories[action.from].armies;
+        const curToArmies = state.territories[action.to].armies;
+        const effAttDice = Math.min(
+          maxDiceChosen,
+          maxAttackerDice(curFromArmies)
+        ) as 1 | 2 | 3;
+
+        // Se il difensore ha scelta manuale attiva (umano, connesso, >= 2 armate):
+        // fermati subito prima del lancio chiedendo i dadi al difensore (timer 15s)
+        if (shouldRequireManualDefense(defender, curToArmies)) {
+          const maxDef = maxDefenderDice(curToArmies) as 2 | 3;
+          const pendingDefense = {
+            from: action.from,
+            to: action.to,
+            attackerId: actorId,
+            defenderId: defender.id,
+            attackerDice: effAttDice,
+            maxDefenderDice: maxDef,
+            blitzRequested: Boolean(action.blitz),
+            deadlineMs: nowMs + DEFENSE_CHOICE_TIMEOUT_MS,
+          };
+          state.pendingDefense = pendingDefense;
+          state.phase = 'DEFENSE_CHOICE';
+          events.push({ type: 'DEFENSE_REQUESTED', pendingDefense });
+          break;
+        }
+
+        const effDefDice = maxDefenderDice(curToArmies) as 1 | 2 | 3;
+        rollsExecuted++;
         executeSingleCombatRoll(
           state,
           action.from,
           action.to,
-          action.dice,
-          defDice,
+          effAttDice,
+          effDefDice,
           rng,
           events,
           nowMs
         );
-      } else {
-        // Blitz ("Attacca fino in fondo"): ripete finché conquista o resta con 1 armata
-        let safety = 0;
-        while (
-          state.phase === 'ATTACK' &&
-          state.territories[action.from].ownerId === actorId &&
-          state.territories[action.to].ownerId === defender.id &&
-          state.territories[action.from].armies >= 2 &&
-          safety < 500
-        ) {
-          safety++;
-          const curFromArmies = state.territories[action.from].armies;
-          const curToArmies = state.territories[action.to].armies;
-          const attDice = maxAttackerDice(curFromArmies) as 1 | 2 | 3;
-          const defDice = maxDefenderDice(curToArmies) as 1 | 2 | 3;
-          executeSingleCombatRoll(
-            state,
-            action.from,
-            action.to,
-            attDice,
-            defDice,
-            rng,
-            events,
-            nowMs
-          );
-        }
       }
 
       return { ok: true, state, events };

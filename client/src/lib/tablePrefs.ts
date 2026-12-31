@@ -9,6 +9,8 @@ export interface TablePreferences {
   showOpponentCombatBanner: boolean;
   /** Default true: se false, i territori degli altri giocatori usano i colori piatti classici */
   showOpponentSkins: boolean;
+  /** Default true: mostra statistiche esatte (singolo lancio + Blitz) nel pannello conferma attacco */
+  showAttackOdds: boolean;
 }
 
 const STORAGE_KEY = 'risiko_table_prefs_v1';
@@ -18,6 +20,7 @@ export const DEFAULT_TABLE_PREFERENCES: TablePreferences = {
   diceBannerStyle: 'compact',
   showOpponentCombatBanner: true,
   showOpponentSkins: true,
+  showAttackOdds: true,
 };
 
 export function loadTablePreferences(): TablePreferences {
@@ -43,6 +46,10 @@ export function loadTablePreferences(): TablePreferences {
         typeof parsed.showOpponentSkins === 'boolean'
           ? parsed.showOpponentSkins
           : DEFAULT_TABLE_PREFERENCES.showOpponentSkins,
+      showAttackOdds:
+        typeof parsed.showAttackOdds === 'boolean'
+          ? parsed.showAttackOdds
+          : DEFAULT_TABLE_PREFERENCES.showAttackOdds,
     };
   } catch {
     return { ...DEFAULT_TABLE_PREFERENCES };
