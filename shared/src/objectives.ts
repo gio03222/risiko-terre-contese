@@ -69,9 +69,17 @@ export const OBJECTIVES: readonly ObjectiveDef[] = [
   }),
 ] as const;
 
-export const OBJECTIVE_BY_ID: Record<string, ObjectiveDef> = Object.fromEntries(
-  OBJECTIVES.map((o) => [o.id, o])
-);
+/** Obiettivo pubblico esplicito per la modalità 1 vs 1 — Conquista del Mondo */
+export const WORLD_DOMINATION_OBJECTIVE: ObjectiveDef = {
+  id: 'obj_world_domination',
+  kind: 'WORLD_DOMINATION',
+  description: 'Conquista tutti i 42 territori.',
+};
+
+export const OBJECTIVE_BY_ID: Record<string, ObjectiveDef> = {
+  ...Object.fromEntries(OBJECTIVES.map((o) => [o.id, o])),
+  [WORLD_DOMINATION_OBJECTIVE.id]: WORLD_DOMINATION_OBJECTIVE,
+};
 
 const TERRITORIES_BY_CONTINENT: Record<ContinentId, TerritoryId[]> = (() => {
   const map = {} as Record<ContinentId, TerritoryId[]>;
@@ -144,6 +152,9 @@ export function isObjectiveCompleted(state: GameState, playerId: string): boolea
   if (owned.length === TERRITORIES.length) return true;
 
   switch (obj.kind) {
+    case 'WORLD_DOMINATION':
+      return owned.length === TERRITORIES.length;
+
     case 'territories_24':
       return owned.length >= 24;
 

@@ -71,11 +71,16 @@ function declareVictory(
     winnerId,
     objectiveId: winner.objectiveId,
   });
+  const isWorldDom =
+    state.settings.gameMode === 'duel' ||
+    OBJECTIVE_BY_ID[winner.objectiveId]?.kind === 'WORLD_DOMINATION';
   pushLog(state, {
     timestamp: nowMs,
     type: 'victory',
     playerId: winnerId,
-    message: `🏆 ${winner.name} ha raggiunto il proprio Obiettivo Segreto e vince la partita!`,
+    message: isWorldDom
+      ? `🏆 ${winner.name} ha conquistato tutti i 42 territori e vince la Conquista del Mondo!`
+      : `🏆 ${winner.name} ha raggiunto il proprio Obiettivo Segreto e vince la partita!`,
   });
 }
 
@@ -90,6 +95,13 @@ function startNextPlayerTurn(
   if (fromPlayerId !== null) {
     const curIdx = order.indexOf(fromPlayerId);
     nextIdx = (curIdx + 1) % order.length;
+  }
+
+  // Guardia difensiva: se resta un solo giocatore non eliminato sul tavolo, vince immediatamente
+  const aliveIds = order.filter((pid) => !state.players[pid].eliminated);
+  if (aliveIds.length === 1) {
+    declareVictory(state, aliveIds[0], events, nowMs);
+    return;
   }
 
   for (let offset = 0; offset < order.length; offset++) {

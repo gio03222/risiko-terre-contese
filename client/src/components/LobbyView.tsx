@@ -1,18 +1,22 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
   Copy,
   Crown,
+  Globe,
   ImagePlus,
+  Lock,
   LogOut,
   Mic,
   MicOff,
   Palette,
   Play,
   Plus,
+  RefreshCw,
   Shield,
   Sparkles,
+  Swords,
   Trash2,
   Users,
   WifiOff,
@@ -28,15 +32,18 @@ import {
   isOfficialRisikoPreset,
   type BotDifficulty,
   type BotSpeed,
+  type GameMode,
   type GameSettings,
   type InitialPlacementMode,
   type PlayerColor,
   type PlayerSkin,
   type PresetSkinId,
+  type PublicRoomSummary,
   type RoomPublicState,
 } from '@risiko/shared';
 import { useComms } from '../context/CommsContext';
 import { compressSkinImageFile } from '../lib/skinCompression';
+import { socket } from '../lib/socket';
 import { ChatToggleButton } from './ChatPanel';
 import { SkinPlanispherePreview } from './SkinPatterns';
 import { VoiceControls } from './VoiceControls';
@@ -60,6 +67,7 @@ interface LobbyViewProps {
   onAddBot: () => void;
   onSetBotDifficulty: (seatId: string, difficulty: BotDifficulty) => void;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
+  onSetPublic: (isPublic: boolean) => void;
   onRemoveSeat: (seatId: string) => void;
   onToggleMinThree: (val: boolean) => void;
   onSetInitialPlacementMode: (mode: InitialPlacementMode) => void;
@@ -86,6 +94,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   onAddBot,
   onSetBotDifficulty,
   onUpdateSettings,
+  onSetPublic,
   onRemoveSeat,
   onToggleMinThree,
   onSetInitialPlacementMode,
@@ -94,13 +103,98 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 }) => {
   const [name, setName] = useState(savedName || '');
   const [joinCode, setJoinCode] = useState(initialJoinCode || '');
+  const [nameHint, setNameHint] = useState<string | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [refreshingRooms, setRefreshingRooms] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [skinUploadInfo, setSkinUploadInfo] = useState<string | null>(null);
   const [skinUploadError, setSkinUploadError] = useState<string | null>(null);
   const [isCompressingSkin, setIsCompressingSkin] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
   const { voice } = useComms();
   const voicePeerBySeat = new Map(voice.voicePeers.map((vp) => [vp.seatId, vp]));
+
+  const fetchPublicRoomsRest = useCallback(async () => {
+    setRefreshingRooms(true);
+    try {
+      const res = await fetch('/api/rooms');
+      if (res.ok) {
+        const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
+        if (Array.isArray(data.rooms)) {
+          setPublicRooms(data.rooms);
+        }
+      }
+    } catch {
+      // Ignora errori di rete transitori: lo stream Socket.io aggiornerà appena online
+    } finally {
+      setRefreshingRooms(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (room) return;
+
+    let receivedFromSocket = false;
+    let cancelled = false;
+
+    const onRoomsList = (list: PublicRoomSummary[]) => {
+      receivedFromSocket = true;
+      setPublicRooms(Array.isArray(list) ? list : []);
+    };
+    const onSocketConnect = () => {
+      socket.emit('rooms:subscribe');
+    };
+
+    socket.on('rooms:list', onRoomsList);
+    socket.on('connect', onSocketConnect);
+    if (socket.connected) {
+      socket.emit('rooms:subscribe');
+    }
+
+    // Fallback REST iniziale se la lista socket non è ancora arrivata
+    void (async () => {
+      try {
+        const res = await fetch('/api/rooms');
+        if (!res.ok || cancelled || receivedFromSocket) return;
+        const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
+        if (!cancelled && !receivedFromSocket && Array.isArray(data.rooms)) {
+          setPublicRooms(data.rooms);
+        }
+      } catch {
+        // silenzioso
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      socket.off('rooms:list', onRoomsList);
+      socket.off('connect', onSocketConnect);
+      if (socket.connected) {
+        socket.emit('rooms:unsubscribe');
+      }
+    };
+  }, [room]);
+
+  const handleManualRefreshRooms = () => {
+    if (socket.connected) {
+      socket.emit('rooms:subscribe');
+    }
+    void fetchPublicRoomsRest();
+  };
+
+  const handleQuickJoinRoom = (item: PublicRoomSummary) => {
+    if (!item.joinable || !connected) return;
+    setJoinCode(item.code);
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNameHint('Inserisci il tuo nome per entrare');
+      nameInputRef.current?.focus();
+      return;
+    }
+    setNameHint(null);
+    onJoinRoom(item.code, trimmed);
+  };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -136,14 +230,14 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     return (
       <div className="lobby-outer w-full h-full bg-gradient-to-br from-[#132a31] via-[#1c3d46] to-[#0f172a] flex items-center justify-center p-4 overflow-hidden">
         <div
-          className="lobby-card lobby-home-card w-full max-w-md max-h-full overflow-y-auto thin-scroll bg-slate-900/90 border border-slate-700/80 rounded-3xl shadow-2xl p-6 backdrop-blur"
+          className="lobby-card lobby-home-card w-full max-w-4xl max-h-full overflow-y-auto thin-scroll bg-slate-900/90 border border-slate-700/80 rounded-3xl shadow-2xl p-5 sm:p-6 backdrop-blur"
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
-          <div className="text-center mb-6">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs font-semibold mb-2">
+          <div className="lobby-home-title text-center mb-5">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs font-semibold mb-1.5">
               <Sparkles className="w-3.5 h-3.5" /> Regole Classiche Italiane
             </div>
-            <h1 className="font-display text-4xl tracking-wide text-white">
+            <h1 className="font-display text-3xl sm:text-4xl tracking-wide text-white">
               RisiKo! <span className="text-amber-400">Terre Contese</span>
             </h1>
             <p className="text-xs text-slate-400 mt-1">
@@ -157,81 +251,207 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             </div>
           )}
 
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
-                Il tuo nome da Generale
-              </label>
-              <input
-                type="text"
-                maxLength={20}
-                value={name}
-                aria-invalid={Boolean(nameError)}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (nameError) onClearNameError();
-                }}
-                placeholder="Es. Gioele"
-                className={`w-full bg-slate-950 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition border ${
-                  nameError
-                    ? 'border-rose-500 ring-2 ring-rose-500/40 focus:border-rose-400'
-                    : 'border-slate-700 focus:border-amber-400'
-                }`}
-              />
-              {nameError && (
-                <p
-                  role="alert"
-                  className="mt-1.5 text-xs font-semibold text-rose-400"
-                >
-                  {nameError}
-                </p>
-              )}
-            </div>
+          <div className="lobby-home-grid grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+            {/* Colonna sinistra: Nome, Crea Stanza, Entra con codice */}
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+                  Il tuo nome da Generale
+                </label>
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  maxLength={20}
+                  value={name}
+                  aria-invalid={Boolean(nameError)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (nameError) onClearNameError();
+                    if (nameHint) setNameHint(null);
+                  }}
+                  placeholder="Es. Gioele"
+                  className={`w-full bg-slate-950 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition border ${
+                    nameError
+                      ? 'border-rose-500 ring-2 ring-rose-500/40 focus:border-rose-400'
+                      : nameHint
+                        ? 'border-amber-400 ring-2 ring-amber-400/30 focus:border-amber-300'
+                        : 'border-slate-700 focus:border-amber-400'
+                  }`}
+                />
+                {nameError ? (
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-xs font-semibold text-rose-400"
+                  >
+                    {nameError}
+                  </p>
+                ) : nameHint ? (
+                  <p className="mt-1.5 text-xs font-semibold text-amber-300">
+                    {nameHint}
+                  </p>
+                ) : null}
+              </div>
 
-            <button
-              type="button"
-              disabled={!connected}
-              onClick={() => onCreateRoom(name || 'Generale')}
-              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 transition"
-            >
-              Crea Nuova Stanza
-            </button>
-
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-slate-800" />
-              <span className="mx-3 text-[11px] uppercase tracking-wider text-slate-500">
-                oppure entra con invito
-              </span>
-              <div className="flex-grow border-t border-slate-800" />
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (joinCode.trim()) {
-                  onJoinRoom(joinCode.trim(), name || 'Generale');
-                }
-              }}
-              className="flex gap-2"
-            >
-              <input
-                type="text"
-                value={joinCode}
-                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="RISK-42KP"
-                className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
-              />
               <button
-                type="submit"
-                disabled={!connected || !joinCode.trim()}
-                className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold text-sm transition"
+                type="button"
+                disabled={!connected}
+                onClick={() => onCreateRoom(name || 'Generale')}
+                className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 transition"
               >
-                Entra
+                Crea Nuova Stanza
               </button>
-            </form>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-slate-800" />
+                <span className="mx-3 text-[11px] uppercase tracking-wider text-slate-500">
+                  oppure entra con invito
+                </span>
+                <div className="flex-grow border-t border-slate-800" />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (joinCode.trim()) {
+                    setNameHint(null);
+                    onJoinRoom(joinCode.trim(), name || 'Generale');
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  placeholder="RISK-42KP"
+                  className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                />
+                <button
+                  type="submit"
+                  disabled={!connected || !joinCode.trim()}
+                  className="px-4 sm:px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold text-sm shrink-0 transition"
+                >
+                  Entra
+                </button>
+              </form>
+            </div>
+
+            {/* Colonna destra: Stanze attive in tempo reale */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 flex flex-col">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
+                    Stanze attive
+                  </h2>
+                  <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-[10px] font-bold text-slate-300">
+                    {publicRooms.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleManualRefreshRooms}
+                  title="Aggiorna elenco stanze"
+                  aria-label="Aggiorna elenco stanze"
+                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${refreshingRooms ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+
+              <div
+                className="lobby-home-rooms-list max-h-56 md:max-h-64 overflow-y-auto thin-scroll space-y-2 pr-0.5"
+                style={{ WebkitOverflowScrolling: 'touch' }}
+              >
+                {publicRooms.length === 0 ? (
+                  <div className="py-6 px-3 text-center rounded-xl border border-dashed border-slate-800 text-xs text-slate-400">
+                    Nessuna stanza pubblica attiva al momento.
+                  </div>
+                ) : (
+                  publicRooms.map((item) => {
+                    const isFull = item.status === 'lobby' && !item.joinable;
+                    const statusLabel = item.joinable
+                      ? 'In attesa'
+                      : isFull
+                        ? 'Piena'
+                        : 'In corso';
+                    const statusBadgeCls = item.joinable
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                      : isFull
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700';
+
+                    return (
+                      <div
+                        key={item.code}
+                        className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 flex items-center justify-between gap-2.5 transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${statusBadgeCls}`}
+                            >
+                              {statusLabel}
+                            </span>
+                            <span className="font-mono text-xs font-bold text-white tracking-wide whitespace-nowrap">
+                              {item.code}
+                            </span>
+                            {item.gameMode === 'duel' && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-purple-500/20 text-purple-300 border border-purple-400/40 whitespace-nowrap">
+                                1v1
+                              </span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                item.isOfficialPreset
+                                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                  : 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                              }`}
+                            >
+                              {item.isOfficialPreset ? 'Ufficiale' : 'Custom'}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400">
+                            <span className="truncate max-w-[140px]">
+                              Host: <span className="text-slate-200 font-medium">{item.hostName}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Users className="w-3 h-3 text-slate-400" />
+                              <span className="text-slate-200 font-semibold">
+                                {item.playerCount}/{item.maxPlayers}
+                              </span>
+                              {item.botCount > 0 && (
+                                <span className="text-[10px] text-sky-300">
+                                  (+{item.botCount} bot)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!item.joinable || !connected}
+                          onClick={() => handleQuickJoinRoom(item)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition ${
+                            item.joinable && connected
+                              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          Entra
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+          <div className="mt-5 pt-3.5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
             <span className="flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -255,7 +475,12 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
   const isHost = room.hostSeatId === mySeatId;
   const mySeat = room.seats.find((s) => s.seatId === mySeatId);
-  const canStart = isHost && room.seats.length >= 3 && room.seats.length <= 6;
+  const gameMode: GameMode = room.settings.gameMode === 'duel' ? 'duel' : 'classic';
+  const isDuel = gameMode === 'duel';
+  const maxPlayers = isDuel ? 2 : 6;
+  const canStart =
+    isHost &&
+    (isDuel ? room.seats.length === 2 : room.seats.length >= 3 && room.seats.length <= 6);
   const isOfficialPreset = isOfficialRisikoPreset(room.settings);
 
   const BOT_DIFFICULTY_LABELS: Record<BotDifficulty, string> = {
@@ -499,17 +724,90 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             );
           })()}
 
-          {/* Lista Giocatori (3-6) */}
+          {/* Selettore Modalità Partita: Classica (3-6) vs 1 vs 1 (Conquista del Mondo) */}
+          <div
+            className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+              isDuel
+                ? 'bg-purple-500/10 border-purple-400/50'
+                : 'bg-slate-950/60 border-slate-800'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Swords
+                  className={`w-4 h-4 shrink-0 ${isDuel ? 'text-purple-300' : 'text-amber-400'}`}
+                />
+                <span className="text-xs font-bold text-white">Modalità</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${
+                    isDuel
+                      ? 'bg-purple-500/25 text-purple-200 border-purple-400/50'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  {isDuel ? '1 vs 1 — Conquista del Mondo' : 'Classica (3–6)'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {isDuel
+                  ? '2 giocatori · 21 territori e 40 armate iniziali a testa · Vince chi conquista tutti i 42 territori.'
+                  : 'Da 3 a 6 giocatori con Obiettivi Segreti italiani (35–20 armate iniziali a testa).'}
+              </p>
+            </div>
+
+            {isHost ? (
+              <div className="flex rounded-xl bg-slate-900 p-1 border border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ gameMode: 'classic' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    !isDuel
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Classica (3–6)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ gameMode: 'duel' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    isDuel
+                      ? 'bg-purple-500 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  1 vs 1 (Mondo)
+                </button>
+              </div>
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${
+                  isDuel
+                    ? 'bg-purple-500/20 border-purple-400/40 text-purple-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                {isDuel ? '1 vs 1 (Mondo)' : 'Classica (3–6)'}
+              </span>
+            )}
+          </div>
+
+          {/* Lista Giocatori */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5" /> Giocatori ({room.seats.length}/6 — minimo 3)
+                <Users className="w-3.5 h-3.5" />{' '}
+                {isDuel
+                  ? `GIOCATORI (${room.seats.length}/2 — 1 vs 1)`
+                  : `Giocatori (${room.seats.length}/6 — minimo 3)`}
               </span>
-              {isHost && room.seats.length < 6 && (
+              {isHost && (
                 <button
                   type="button"
+                  disabled={room.seats.length >= maxPlayers}
                   onClick={onAddBot}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
                 >
                   <Plus className="w-3.5 h-3.5" /> Aggiungi Bot IA
                 </button>
@@ -714,6 +1012,66 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
           {/* Opzioni di Gioco e Preferenza Difesa Personale */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Visibilità Stanza (Pubblica vs Privata) */}
+            <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  {room.isPublic ? (
+                    <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  )}
+                  <span>
+                    {room.isPublic ? 'Stanza pubblica' : 'Privata (solo con codice)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {room.isPublic
+                    ? 'Visibile nella sezione "Stanze attive" in Home: chiunque può entrare con un clic.'
+                    : 'Nascosta dalla Home: accessibile solo inserendo il codice stanza o tramite link d’invito.'}
+                </p>
+              </div>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => onSetPublic(!room.isPublic)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border transition ${
+                    room.isPublic
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
+                      : 'bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30'
+                  }`}
+                >
+                  {room.isPublic ? (
+                    <>
+                      <Globe className="w-3.5 h-3.5" /> Pubblica
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5" /> Privata
+                    </>
+                  )}
+                </button>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border ${
+                    room.isPublic
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {room.isPublic ? (
+                    <>
+                      <Globe className="w-3.5 h-3.5" /> Pubblica
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5" /> Privata
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
+
             {/* Primo turno senza rinforzi */}
             <div className="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col justify-between gap-2">
               <div className="flex items-start justify-between gap-2">
@@ -905,11 +1263,17 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         {/* Footer Avvio Partita (fisso in basso e sempre raggiungibile anche in orizzontale) */}
         <div className="lobby-footer shrink-0 px-5 py-3.5 bg-slate-950/85 border-t border-slate-800 flex items-center justify-between gap-3">
           <div className="text-xs text-slate-400">
-            {room.seats.length < 3
-              ? `Aggiungi ancora ${3 - room.seats.length} giocatore/Bot per iniziare.`
-              : isHost
-                ? 'Tutto pronto per distribuire obiettivi e territori!'
-                : "In attesa che l'host avvii la partita..."}
+            {isDuel
+              ? room.seats.length < 2
+                ? 'Aggiungi 1 giocatore o Bot IA per iniziare il duello 1 vs 1.'
+                : isHost
+                  ? 'Duello 1 vs 1 pronto: 21 territori e 40 armate a testa!'
+                  : "In attesa che l'host avvii il duello 1 vs 1..."
+              : room.seats.length < 3
+                ? `Aggiungi ancora ${3 - room.seats.length} giocatore/Bot per iniziare.`
+                : isHost
+                  ? 'Tutto pronto per distribuire obiettivi e territori!'
+                  : "In attesa che l'host avvii la partita..."}
           </div>
 
           {isHost && (

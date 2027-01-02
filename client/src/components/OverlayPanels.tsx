@@ -54,6 +54,16 @@ export const ObjectiveModal: React.FC<{
   const activePointerIdRef = useRef<number | null>(null);
   const visible = holding || pinned;
 
+  const isDuel =
+    game.settings.gameMode === 'duel' || game.myObjective?.kind === 'WORLD_DOMINATION';
+  const myPlayer = game.players.find((p) => p.id === game.myPlayerId);
+  const opponentPlayer = isDuel
+    ? game.players.find((p) => p.id !== game.myPlayerId)
+    : undefined;
+  const myTerritoryCount = myPlayer?.territoryCount ?? 0;
+  const totalTerritories = TERRITORIES.length;
+  const progressPct = Math.min(100, Math.round((myTerritoryCount / totalTerritories) * 100));
+
   useEscapeToClose(onClose);
 
   // Sicurezza extra: se la finestra perde il focus mentre si tiene premuto, rilascia la visualizzazione
@@ -125,19 +135,30 @@ export const ObjectiveModal: React.FC<{
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Il tuo Obiettivo Segreto"
+        aria-label={isDuel ? 'Conquista del Mondo' : 'Il tuo Obiettivo Segreto'}
         className="modal-card w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl"
       >
         {/* Intestazione sempre visibile */}
         <div className="modal-header px-5 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-white text-sm sm:text-base truncate">
-            <Target className="w-5 h-5 text-amber-400 shrink-0" />
-            <span className="truncate">Il tuo Obiettivo Segreto</span>
+            {isDuel ? (
+              <Globe className="w-5 h-5 text-purple-400 shrink-0" />
+            ) : (
+              <Target className="w-5 h-5 text-amber-400 shrink-0" />
+            )}
+            <span className="truncate">
+              {isDuel ? 'Conquista del Mondo' : 'Il tuo Obiettivo Segreto'}
+            </span>
+            {isDuel && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-purple-500/20 text-purple-300 border border-purple-400/40 shrink-0">
+                1v1
+              </span>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Chiudi obiettivo segreto"
+            aria-label="Chiudi obiettivo"
             className="modal-close-btn rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition"
           >
             <X className="w-5 h-5" />
@@ -145,74 +166,130 @@ export const ObjectiveModal: React.FC<{
         </div>
 
         {/* Corpo scrollabile */}
-        <div className="modal-body modal-body-pad p-5">
-          <div
-            onPointerDown={handlePointerDown}
-            onPointerUp={handlePointerEnd}
-            onPointerCancel={handlePointerEnd}
-            onPointerLeave={handlePointerLeave}
-            onLostPointerCapture={handleLostCapture}
-            onContextMenu={(e) => e.preventDefault()}
-            className="objective-hold-box no-callout p-5 rounded-2xl bg-slate-950 border border-slate-800 h-44 flex flex-col items-center justify-center text-center cursor-pointer overflow-y-auto thin-scroll"
-          >
-            {visible ? (
-              <div className="pointer-events-none">
-                <p className="text-xs sm:text-sm font-semibold text-slate-100 leading-relaxed">
-                  {game.myObjective?.description ?? 'Nessun obiettivo assegnato (spettatore).'}
+        {isDuel ? (
+          <>
+            <div className="modal-body modal-body-pad p-5 space-y-4">
+              <div className="p-4 rounded-2xl bg-slate-950 border border-purple-500/30 text-center space-y-2">
+                <div className="text-sm sm:text-base font-extrabold text-white">
+                  Conquista del Mondo
+                </div>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  Possiedi tutti i 42 territori (elimina l&apos;avversario)
                 </p>
-                {game.myObjectiveIsFallback24 && (
-                  <div className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold">
-                    ⚠️ Fallback attivo: il tuo obiettivo attuale è conquistare 24 territori!
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-bold">
+                  <span className="text-slate-200">
+                    Territori: <span className="text-amber-400 text-sm">{myTerritoryCount} / {totalTerritories}</span>
+                  </span>
+                  <span className="font-mono text-slate-400">{progressPct}%</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-purple-500 to-amber-400 transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                {opponentPlayer && (
+                  <div className="pt-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      Avversario ({opponentPlayer.name}):{' '}
+                      <b className="text-slate-200">
+                        {opponentPlayer.territoryCount} / {totalTerritories}
+                      </b>
+                    </span>
+                    <span>
+                      Armate: <b className="text-slate-200">{myPlayer?.totalArmies ?? 0}</b> vs{' '}
+                      <b className="text-slate-200">{opponentPlayer.totalArmies}</b>
+                    </span>
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="text-xs text-slate-400 space-y-1 pointer-events-none">
-                <EyeOff className="w-6 h-6 mx-auto text-slate-500 mb-0.5" />
-                <div className="font-semibold text-slate-300">
-                  Obiettivo protetto da sguardi vicini
-                </div>
-                <div>Tieni premuto qui o sul pulsante sotto per leggerlo</div>
-              </div>
-            )}
-          </div>
-        </div>
+            </div>
 
-        {/* Footer pulsanti sempre visibile */}
-        <div className="modal-footer px-5 py-3 bg-slate-950/70 border-t border-slate-800 flex gap-2">
-          <div
-            role="button"
-            tabIndex={0}
-            onPointerDown={handlePointerDown}
-            onPointerUp={handlePointerEnd}
-            onPointerCancel={handlePointerEnd}
-            onPointerLeave={handlePointerLeave}
-            onLostPointerCapture={handleLostCapture}
-            onContextMenu={(e) => e.preventDefault()}
-            onClick={(e) => e.preventDefault()}
-            className={`no-callout flex-1 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              holding
-                ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200'
-                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-            }`}
-          >
-            <Eye className="w-4 h-4 pointer-events-none" />
-            <span className="pointer-events-none">
-              {holding ? 'Rilascia per nascondere' : 'Tieni premuto per mostrare'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setPinned((p) => !p)}
-            className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition ${
-              pinned
-                ? 'bg-slate-800 border-amber-400 text-amber-300'
-                : 'bg-slate-800/70 border-slate-700 text-slate-300'
-            }`}
-          >
-            {pinned ? 'Nascondi' : 'Fissa'}
-          </button>
-        </div>
+            <div className="modal-footer px-5 py-3 bg-slate-950/70 border-t border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition"
+              >
+                Chiudi
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="modal-body modal-body-pad p-5">
+              <div
+                onPointerDown={handlePointerDown}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+                onPointerLeave={handlePointerLeave}
+                onLostPointerCapture={handleLostCapture}
+                onContextMenu={(e) => e.preventDefault()}
+                className="objective-hold-box no-callout p-5 rounded-2xl bg-slate-950 border border-slate-800 h-44 flex flex-col items-center justify-center text-center cursor-pointer overflow-y-auto thin-scroll"
+              >
+                {visible ? (
+                  <div className="pointer-events-none">
+                    <p className="text-xs sm:text-sm font-semibold text-slate-100 leading-relaxed">
+                      {game.myObjective?.description ?? 'Nessun obiettivo assegnato (spettatore).'}
+                    </p>
+                    {game.myObjectiveIsFallback24 && (
+                      <div className="mt-2 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold">
+                        ⚠️ Fallback attivo: il tuo obiettivo attuale è conquistare 24 territori!
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-400 space-y-1 pointer-events-none">
+                    <EyeOff className="w-6 h-6 mx-auto text-slate-500 mb-0.5" />
+                    <div className="font-semibold text-slate-300">
+                      Obiettivo protetto da sguardi vicini
+                    </div>
+                    <div>Tieni premuto qui o sul pulsante sotto per leggerlo</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer pulsanti sempre visibile */}
+            <div className="modal-footer px-5 py-3 bg-slate-950/70 border-t border-slate-800 flex gap-2">
+              <div
+                role="button"
+                tabIndex={0}
+                onPointerDown={handlePointerDown}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+                onPointerLeave={handlePointerLeave}
+                onLostPointerCapture={handleLostCapture}
+                onContextMenu={(e) => e.preventDefault()}
+                onClick={(e) => e.preventDefault()}
+                className={`no-callout flex-1 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  holding
+                    ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-200'
+                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                }`}
+              >
+                <Eye className="w-4 h-4 pointer-events-none" />
+                <span className="pointer-events-none">
+                  {holding ? 'Rilascia per nascondere' : 'Tieni premuto per mostrare'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinned((p) => !p)}
+                className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition ${
+                  pinned
+                    ? 'bg-slate-800 border-amber-400 text-amber-300'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-300'
+                }`}
+              >
+                {pinned ? 'Nascondi' : 'Fissa'}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -703,6 +780,7 @@ export const GameOverModal: React.FC<{
 
   const winner = game.players.find((p) => p.id === game.winnerId);
   const winMeta = winner ? PLAYER_COLOR_META[winner.color] : PLAYER_COLOR_META.yellow;
+  const isDuel = game.settings.gameMode === 'duel';
 
   return (
     <div
@@ -727,22 +805,28 @@ export const GameOverModal: React.FC<{
           </button>
           <Trophy className="gameover-trophy-icon w-10 h-10 text-amber-400 mx-auto mb-1.5" />
           <div className="text-[11px] font-bold uppercase tracking-widest text-amber-300">
-            Vittoria!
+            {isDuel ? 'Vittoria — Conquista del Mondo!' : 'Vittoria!'}
           </div>
           <h2 className="gameover-title font-display text-3xl text-white mt-0.5">
             {winner?.name ?? 'Vincitore'}{' '}
             <span style={{ color: winMeta.ring }}>({winMeta.name})</span>
           </h2>
-          {winner?.revealedObjective && (
-            <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto">
-              “{winner.revealedObjective.description}”
+          {isDuel ? (
+            <p className="text-xs font-semibold text-amber-200 mt-1 max-w-md mx-auto">
+              42/42 territori conquistati — Dominio totale sul planisfero!
             </p>
+          ) : (
+            winner?.revealedObjective && (
+              <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto">
+                “{winner.revealedObjective.description}”
+              </p>
+            )
           )}
         </div>
 
         <div className="modal-body modal-body-pad thin-scroll p-4 space-y-2">
           <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">
-            Obiettivi Segreti Rivelati
+            {isDuel ? 'Riepilogo Finale 1 vs 1' : 'Obiettivi Segreti Rivelati'}
           </div>
           {game.players.map((p) => {
             const meta = PLAYER_COLOR_META[p.color];
@@ -765,11 +849,16 @@ export const GameOverModal: React.FC<{
                     {p.name} {isWin && '🏆'} {p.eliminated && '(Eliminato)'}
                   </span>
                   <span className="text-slate-400 font-normal">
-                    {p.territoryCount} terr. · {p.totalArmies} armate
+                    {isDuel ? `${p.territoryCount}/42 territori` : `${p.territoryCount} terr.`} ·{' '}
+                    {p.totalArmies} armate
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-300">
-                  {p.revealedObjective?.description ?? '—'}
+                  {isDuel
+                    ? isWin
+                      ? '42/42 territori conquistati — Conquista del Mondo completata!'
+                      : 'Eliminato dal duello 1 vs 1.'
+                    : (p.revealedObjective?.description ?? '—')}
                 </div>
               </div>
             );

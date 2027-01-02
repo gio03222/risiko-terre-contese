@@ -47,6 +47,10 @@ app.get('/api/ice-servers', (_req, res) => {
   res.json(resolveIceServers(process.env.ICE_SERVERS_JSON));
 });
 
+app.get('/api/rooms', (_req, res) => {
+  res.json({ rooms: roomManager.getPublicRoomsSummary() });
+});
+
 // Serve il build statico di Vite (client/dist) per deploy unico su Render
 const clientDistPath = path.resolve(__dirname, '../../client/dist');
 if (fs.existsSync(clientDistPath)) {

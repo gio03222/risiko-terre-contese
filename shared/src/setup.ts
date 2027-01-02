@@ -1,9 +1,10 @@
 import { ALL_CARDS, shuffleArray } from './cards.js';
 import { ALL_TERRITORY_IDS, type TerritoryId } from './map/territories.js';
-import { OBJECTIVES } from './objectives.js';
+import { OBJECTIVES, WORLD_DOMINATION_OBJECTIVE } from './objectives.js';
 import {
   DEFAULT_GAME_SETTINGS,
   type BotDifficulty,
+  type GameMode,
   type GameSettings,
   type GameState,
   type PlayerColor,
@@ -22,8 +23,22 @@ export interface SetupPlayerInput {
   autoMaxDefense?: boolean;
 }
 
-/** Armate iniziali per giocatore (regole italiane RisiKo!): 3->35, 4->30, 5->25, 6->20 */
-export function getInitialArmiesCount(playerCount: number): number {
+/**
+ * Armate iniziali per giocatore (formula italiana RisiKo! 50 - 5*n):
+ * 2 (duel 1v1)->40, 3->35, 4->30, 5->25, 6->20
+ */
+export function getInitialArmiesCount(
+  playerCount: number,
+  gameMode: GameMode = playerCount === 2 ? 'duel' : 'classic'
+): number {
+  if (gameMode === 'duel') {
+    if (playerCount !== 2) {
+      throw new Error(
+        `Numero di giocatori non valido per 1 vs 1 (${playerCount}): richiesti esattamente 2 giocatori.`
+      );
+    }
+    return 40;
+  }
   switch (playerCount) {
     case 3:
       return 35;
@@ -57,8 +72,19 @@ export function createInitialGameState(
   rng: RandomIntFn,
   options: CreateGameOptions = {}
 ): GameState {
-  if (playersInput.length < 3 || playersInput.length > 6) {
-    throw new Error('Una partita di RisiKo! richiede da 3 a 6 giocatori.');
+  const nowMs = options.nowMs ?? Date.now();
+  const settings: GameSettings = {
+    ...DEFAULT_GAME_SETTINGS,
+    ...options.settings,
+  };
+  const isDuel = settings.gameMode === 'duel';
+
+  if (isDuel) {
+    if (playersInput.length !== 2) {
+      throw new Error('La modalità 1 vs 1 richiede esattamente 2 giocatori.');
+    }
+  } else if (playersInput.length < 3 || playersInput.length > 6) {
+    throw new Error('Una partita di RisiKo! classica richiede da 3 a 6 giocatori.');
   }
 
   const usedColors = new Set<PlayerColor>();
@@ -70,19 +96,13 @@ export function createInitialGameState(
     usedColors.add(p.color);
   }
 
-  const nowMs = options.nowMs ?? Date.now();
-  const settings: GameSettings = {
-    ...DEFAULT_GAME_SETTINGS,
-    ...options.settings,
-  };
-
   const orderedPlayers =
     options.shuffleTurnOrder === false ? [...playersInput] : shuffleArray(playersInput, rng);
   const turnOrder = orderedPlayers.map((p) => p.id);
 
-  // Mescola i 14 obiettivi segreti e assegnane uno a ciascun giocatore
-  const shuffledObjectives = shuffleArray(OBJECTIVES, rng);
-  const initialTotalArmies = getInitialArmiesCount(playersInput.length);
+  // In modalità 'duel' non si pescano obiettivi segreti: entrambi hanno WORLD_DOMINATION (42 territori)
+  const shuffledObjectives = isDuel ? [] : shuffleArray(OBJECTIVES, rng);
+  const initialTotalArmies = getInitialArmiesCount(playersInput.length, settings.gameMode);
 
   // Distribuisci casualmente i 42 territori a rotazione
   const shuffledTerritories = shuffleArray(ALL_TERRITORY_IDS, rng);
@@ -113,7 +133,7 @@ export function createInitialGameState(
       connected: p.connected ?? true,
       autoMaxDefense: p.autoMaxDefense ?? true,
       eliminated: false,
-      objectiveId: shuffledObjectives[idx].id,
+      objectiveId: isDuel ? WORLD_DOMINATION_OBJECTIVE.id : shuffledObjectives[idx].id,
       hand: [],
       reserveArmies: initialTotalArmies - assignedCount,
       initialPlacementDone: false,
@@ -149,7 +169,9 @@ export function createInitialGameState(
         id: 1,
         timestamp: nowMs,
         type: 'setup',
-        message: `Partita avviata con ${playersInput.length} giocatori (${initialTotalArmies} armate iniziali a testa). Piazzamento iniziale: ${
+        message: `${
+          isDuel ? 'Duello 1 vs 1 — Conquista del Mondo avviato' : `Partita avviata con ${playersInput.length} giocatori`
+        } (${initialTotalArmies} armate iniziali a testa${isDuel ? ', 21 territori ciascuno' : ''}). Piazzamento iniziale: ${
           settings.initialPlacementMode === 'simultaneous'
             ? 'simultaneo (tutti insieme)'
             : 'a turni (3 armate per turno)'

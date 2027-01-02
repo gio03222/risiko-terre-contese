@@ -2,6 +2,7 @@ import type {
   BotDifficulty,
   GameAction,
   GameEvent,
+  GameMode,
   GameSettings,
   PlayerColor,
   PlayerSkin,
@@ -28,8 +29,23 @@ export interface RoomPublicState {
   roomCode: string;
   status: 'LOBBY' | 'IN_GAME';
   hostSeatId: string;
+  isPublic: boolean;
   seats: LobbySeat[];
   settings: GameSettings;
+}
+
+export interface PublicRoomSummary {
+  code: string;
+  hostName: string;
+  status: 'lobby' | 'playing';
+  gameMode: GameMode;
+  playerCount: number;
+  humanCount: number;
+  botCount: number;
+  maxPlayers: number;
+  isOfficialPreset: boolean;
+  joinable: boolean;
+  createdAt: number;
 }
 
 export interface SessionCredentials {
@@ -89,6 +105,12 @@ export interface ClientToServerEvents {
     payload: Partial<GameSettings>,
     ack: (res: AckResult<true>) => void
   ) => void;
+  'lobby:setPublic': (
+    payload: { isPublic: boolean },
+    ack: (res: AckResult<true>) => void
+  ) => void;
+  'rooms:subscribe': () => void;
+  'rooms:unsubscribe': () => void;
   'lobby:start': (ack: (res: AckResult<true>) => void) => void;
   'lobby:backToLobby': (ack: (res: AckResult<true>) => void) => void;
   'game:action': (action: GameAction, ack: (res: AckResult<true>) => void) => void;
@@ -103,6 +125,7 @@ export interface ServerToClientEvents {
   'room:state': (room: RoomPublicState) => void;
   'room:skins': (skins: Record<string, PlayerSkin>) => void;
   'room:skinUpdated': (payload: { seatId: string; skin: PlayerSkin }) => void;
+  'rooms:list': (rooms: PublicRoomSummary[]) => void;
   'game:state': (view: PlayerGameView) => void;
   'game:events': (events: GameEvent[]) => void;
   'room:kicked': (reason: string) => void;

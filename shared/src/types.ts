@@ -99,7 +99,10 @@ export type ObjectiveKind =
   | 'continents'
   | 'territories_24'
   | 'territories_18_min2'
-  | 'destroy_color';
+  | 'destroy_color'
+  | 'WORLD_DOMINATION';
+
+export type GameMode = 'classic' | 'duel';
 
 export interface ObjectiveDef {
   id: string;
@@ -206,6 +209,8 @@ export function validatePlayerSkin(
 }
 
 export interface GameSettings {
+  /** 'classic' = 3..6 giocatori con obiettivi segreti (default); 'duel' = 1 vs 1 Conquista del Mondo (42 territori) */
+  gameMode: GameMode;
   /** false = classico italiano floor(n/3) senza minimo 3; true = minimo 3 armate */
   minThreeReinforcement: boolean;
   /** 'turns' = 3 armate per turno (default); 'simultaneous' = tutti insieme contemporaneamente */
@@ -219,6 +224,7 @@ export interface GameSettings {
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
+  gameMode: 'classic',
   minThreeReinforcement: false,
   initialPlacementMode: 'turns',
   skipFirstTurnReinforce: true,

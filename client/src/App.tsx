@@ -423,6 +423,11 @@ export const App: React.FC = () => {
               if (!res.ok) showTransientError(res.error);
             });
           }}
+          onSetPublic={(isPublic: boolean) => {
+            socket.emit('lobby:setPublic', { isPublic }, (res) => {
+              if (!res.ok) showTransientError(res.error);
+            });
+          }}
           onRemoveSeat={(seatId: string) => {
             socket.emit('lobby:removeSeat', { seatId }, (res) => {
               if (!res.ok) showTransientError(res.error);

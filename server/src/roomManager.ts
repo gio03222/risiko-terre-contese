@@ -8,6 +8,7 @@ import {
   chooseBotAction,
   createInitialGameState,
   createPlayerView,
+  isOfficialRisikoPreset,
   validatePlayerSkin,
   type AckResult,
   type BotDifficulty,
@@ -15,11 +16,13 @@ import {
   type ClientToServerEvents,
   type GameAction,
   type GameEvent,
+  type GameMode,
   type GameSettings,
   type GameState,
   type LobbySeat,
   type PlayerColor,
   type PlayerSkin,
+  type PublicRoomSummary,
   type RandomIntFn,
   type RoomPublicState,
   type SeatSkinSummary,
@@ -39,6 +42,7 @@ interface RoomInstance {
   roomCode: string;
   status: 'LOBBY' | 'IN_GAME';
   hostSeatId: string;
+  isPublic: boolean;
   seats: InternalSeat[];
   /** Skin salvate esclusivamente in RAM della stanza (separate dai tick game:state) */
   skins: Map<string, PlayerSkin>;
@@ -53,6 +57,68 @@ interface RoomInstance {
 
 const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_IDLE_CLEANUP_MS = 45 * 60 * 1000;
+const MAX_ROOM_PLAYERS = 6;
+const HOME_BROWSER_ROOM = 'home-browser';
+const PUBLIC_ROOMS_DEBOUNCE_MS = 150;
+
+export interface PublicRoomSource {
+  roomCode: string;
+  status: 'LOBBY' | 'IN_GAME';
+  hostSeatId: string;
+  isPublic: boolean;
+  seats: ReadonlyArray<{ seatId: string; name: string; isBot: boolean }>;
+  settings: GameSettings;
+  createdAt: number;
+}
+
+/**
+ * Helper puro: estrae il DTO minimo e sicuro delle stanze pubbliche attive,
+ * escludendo stanze private o vuote e ordinando prima le stanze joinable (più recenti in cima).
+ */
+export function buildPublicRoomsSummary(
+  rooms: Iterable<PublicRoomSource>
+): PublicRoomSummary[] {
+  const summaries: PublicRoomSummary[] = [];
+  for (const room of rooms) {
+    if (!room.isPublic) continue;
+    if (!room.seats || room.seats.length === 0) continue;
+
+    const status: 'lobby' | 'playing' = room.status === 'IN_GAME' ? 'playing' : 'lobby';
+    const gameMode: GameMode = room.settings?.gameMode === 'duel' ? 'duel' : 'classic';
+    const maxPlayers = gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS;
+    const playerCount = room.seats.length;
+    let botCount = 0;
+    for (const s of room.seats) {
+      if (s.isBot) botCount++;
+    }
+    const humanCount = playerCount - botCount;
+    const hostSeat = room.seats.find((s) => s.seatId === room.hostSeatId) ?? room.seats[0];
+    const joinable = status === 'lobby' && playerCount < maxPlayers;
+
+    summaries.push({
+      code: room.roomCode,
+      hostName: hostSeat?.name ?? 'Host',
+      status,
+      gameMode,
+      playerCount,
+      humanCount,
+      botCount,
+      maxPlayers,
+      isOfficialPreset: isOfficialRisikoPreset(room.settings),
+      joinable,
+      createdAt: room.createdAt,
+    });
+  }
+
+  summaries.sort((a, b) => {
+    if (a.joinable !== b.joinable) {
+      return a.joinable ? -1 : 1;
+    }
+    return b.createdAt - a.createdAt;
+  });
+
+  return summaries;
+}
 
 export const cryptoRng: RandomIntFn = (min: number, max: number): number => {
   if (min >= max) return min;
@@ -83,6 +149,7 @@ function normalizeRoomCode(raw: string): string {
 export class RoomManager {
   private rooms = new Map<string, RoomInstance>();
   private socketBinding = new Map<string, { roomCode: string; seatId: string }>();
+  private publicRoomsBroadcastTimer: NodeJS.Timeout | null = null;
   public readonly comms: CommsManager;
 
   constructor(private io: TypedServer) {
@@ -119,6 +186,22 @@ export class RoomManager {
     return this.rooms.size;
   }
 
+  public getPublicRoomsSummary(): PublicRoomSummary[] {
+    return buildPublicRoomsSummary(this.rooms.values());
+  }
+
+  private schedulePublicRoomsBroadcast(): void {
+    if (this.publicRoomsBroadcastTimer) {
+      clearTimeout(this.publicRoomsBroadcastTimer);
+    }
+    this.publicRoomsBroadcastTimer = setTimeout(() => {
+      this.publicRoomsBroadcastTimer = null;
+      const subscribers = this.io.sockets.adapter.rooms.get(HOME_BROWSER_ROOM);
+      if (!subscribers || subscribers.size === 0) return;
+      this.io.to(HOME_BROWSER_ROOM).emit('rooms:list', this.getPublicRoomsSummary());
+    }, PUBLIC_ROOMS_DEBOUNCE_MS);
+  }
+
   private generateRoomCode(): string {
     for (let attempt = 0; attempt < 100; attempt++) {
       let suffix = '';
@@ -129,6 +212,10 @@ export class RoomManager {
       if (!this.rooms.has(code)) return code;
     }
     return `RISK-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  }
+
+  private getRoomMaxPlayers(room: RoomInstance): number {
+    return room.settings.gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS;
   }
 
   private pickAvailableColor(room: RoomInstance): PlayerColor | null {
@@ -189,6 +276,7 @@ export class RoomManager {
       roomCode: room.roomCode,
       status: room.status,
       hostSeatId: room.hostSeatId,
+      isPublic: room.isPublic,
       settings: { ...room.settings },
       seats: room.seats.map((s) => ({
         seatId: s.seatId,
@@ -266,6 +354,7 @@ export class RoomManager {
         room.skins.clear();
         this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
+        this.schedulePublicRoomsBroadcast();
       }, ROOM_IDLE_CLEANUP_MS);
     }
   }
@@ -544,6 +633,7 @@ export class RoomManager {
         room.skins.clear();
         this.comms.destroyRoom(room.roomCode);
         this.rooms.delete(room.roomCode);
+        this.schedulePublicRoomsBroadcast();
         return;
       }
       if (room.hostSeatId === seat.seatId) {
@@ -554,6 +644,7 @@ export class RoomManager {
         skin: { kind: 'classic' },
       });
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       return;
     }
 
@@ -586,6 +677,15 @@ export class RoomManager {
   public registerSocket(socket: TypedSocket): void {
     this.comms.registerSocket(socket as unknown as Socket);
 
+    socket.on('rooms:subscribe', () => {
+      socket.join(HOME_BROWSER_ROOM);
+      socket.emit('rooms:list', this.getPublicRoomsSummary());
+    });
+
+    socket.on('rooms:unsubscribe', () => {
+      socket.leave(HOME_BROWSER_ROOM);
+    });
+
     socket.on('room:create', ({ name }, ack) => {
       const roomCode = this.generateRoomCode();
       const seatId = 'seat_1';
@@ -607,6 +707,7 @@ export class RoomManager {
         roomCode,
         status: 'LOBBY',
         hostSeatId: seatId,
+        isPublic: true,
         seats: [hostSeat],
         skins: new Map(),
         settings: { ...DEFAULT_GAME_SETTINGS },
@@ -622,6 +723,7 @@ export class RoomManager {
       this.bindSocketToSeat(socket, room, hostSeat);
       this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
       socket.emit('room:skins', {});
+      this.schedulePublicRoomsBroadcast();
 
       const creds: SessionCredentials = { roomCode, seatId, sessionToken };
       ack({
@@ -644,8 +746,16 @@ export class RoomManager {
         });
         return;
       }
-      if (room.seats.length >= 6) {
-        ack({ ok: false, error: 'La stanza è piena (massimo 6 giocatori).' });
+      const maxPlayers = this.getRoomMaxPlayers(room);
+      if (room.seats.length >= maxPlayers) {
+        ack({
+          ok: false,
+          code: 'ROOM_FULL',
+          error:
+            maxPlayers === 2
+              ? 'La stanza 1 vs 1 è piena (massimo 2 giocatori).'
+              : 'La stanza è piena (massimo 6 giocatori).',
+        });
         return;
       }
 
@@ -679,6 +789,7 @@ export class RoomManager {
       this.comms.sendInitialStateToSocket(socket as unknown as Socket, roomCode);
       socket.emit('room:skins', this.getRoomSkinsObject(room));
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
 
       ack({
         ok: true,
@@ -810,6 +921,9 @@ export class RoomManager {
         this.broadcastGameStateAndEvents(room);
       }
       this.broadcastRoomState(room);
+      if (seat.seatId === room.hostSeatId) {
+        this.schedulePublicRoomsBroadcast();
+      }
       ack({ ok: true, data: true });
     });
 
@@ -842,8 +956,16 @@ export class RoomManager {
       if (room.status !== 'LOBBY') {
         return ack({ ok: false, error: 'La partita è già iniziata.' });
       }
-      if (room.seats.length >= 6) {
-        return ack({ ok: false, error: 'Massimo 6 giocatori raggiunto.' });
+      const maxPlayers = this.getRoomMaxPlayers(room);
+      if (room.seats.length >= maxPlayers) {
+        return ack({
+          ok: false,
+          code: 'ROOM_FULL',
+          error:
+            maxPlayers === 2
+              ? 'Massimo 2 giocatori in modalità 1 vs 1.'
+              : 'Massimo 6 giocatori raggiunto.',
+        });
       }
       const color = this.pickAvailableColor(room);
       if (!color) {
@@ -863,6 +985,7 @@ export class RoomManager {
       };
       room.seats.push(botSeat);
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       ack({ ok: true, data: true });
     });
 
@@ -930,6 +1053,23 @@ export class RoomManager {
       }
 
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
+      ack({ ok: true, data: true });
+    });
+
+    socket.on('lobby:setPublic', ({ isPublic }, ack) => {
+      const ctx = this.getSocketContext(socket);
+      if (!ctx) return ack({ ok: false, error: 'Non sei in una stanza.' });
+      const { room, seat } = ctx;
+      if (room.hostSeatId !== seat.seatId) {
+        return ack({ ok: false, error: 'Solo il creatore della stanza può cambiare la visibilità.' });
+      }
+      if (room.status !== 'LOBBY') {
+        return ack({ ok: false, error: 'Puoi cambiare la visibilità solo prima di avviare la partita.' });
+      }
+      room.isPublic = Boolean(isPublic);
+      this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       ack({ ok: true, data: true });
     });
 
@@ -950,6 +1090,7 @@ export class RoomManager {
       }
 
       const hasLobbyOnlyFields =
+        patch.gameMode !== undefined ||
         typeof patch.minThreeReinforcement === 'boolean' ||
         patch.initialPlacementMode !== undefined ||
         typeof patch.skipFirstTurnReinforce === 'boolean' ||
@@ -960,6 +1101,16 @@ export class RoomManager {
       }
 
       if (room.status === 'LOBBY') {
+        if (patch.gameMode === 'classic' || patch.gameMode === 'duel') {
+          if (patch.gameMode === 'duel' && room.seats.length >= 3) {
+            return ack({
+              ok: false,
+              code: 'TOO_MANY_PLAYERS_FOR_DUEL',
+              error: 'Rimuovi giocatori/bot per scendere a 2 prima di passare a 1 vs 1',
+            });
+          }
+          room.settings.gameMode = patch.gameMode;
+        }
         if (typeof patch.minThreeReinforcement === 'boolean') {
           room.settings.minThreeReinforcement = patch.minThreeReinforcement;
         }
@@ -978,6 +1129,7 @@ export class RoomManager {
       }
 
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       if (room.game) {
         this.broadcastGameStateAndEvents(room);
         if (room.game.phase !== 'DEFENSE_CHOICE') {
@@ -997,7 +1149,15 @@ export class RoomManager {
       if (room.status !== 'LOBBY') {
         return ack({ ok: false, error: 'La partita è già in corso.' });
       }
-      if (room.seats.length < 3 || room.seats.length > 6) {
+      if (room.settings.gameMode === 'duel') {
+        if (room.seats.length !== 2) {
+          return ack({
+            ok: false,
+            error:
+              'La modalità 1 vs 1 richiede esattamente 2 giocatori (aggiungi un amico o 1 Bot IA).',
+          });
+        }
+      } else if (room.seats.length < 3 || room.seats.length > 6) {
         return ack({
           ok: false,
           error: 'Servono da 3 a 6 giocatori (aggiungi amici o Bot IA per arrivare ad almeno 3).',
@@ -1022,6 +1182,7 @@ export class RoomManager {
       this.broadcastRoomState(room);
       this.broadcastGameStateAndEvents(room);
       this.scheduleGameTimers(room);
+      this.schedulePublicRoomsBroadcast();
       ack({ ok: true, data: true });
     });
 
@@ -1036,6 +1197,7 @@ export class RoomManager {
       room.game = null;
       room.status = 'LOBBY';
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       ack({ ok: true, data: true });
     });
 
@@ -1085,6 +1247,7 @@ export class RoomManager {
       }
 
       this.broadcastRoomState(room);
+      this.schedulePublicRoomsBroadcast();
       if (room.game) {
         this.broadcastGameStateAndEvents(room);
         this.scheduleGameTimers(room);
@@ -1093,6 +1256,7 @@ export class RoomManager {
     });
 
     socket.on('disconnect', () => {
+      socket.leave(HOME_BROWSER_ROOM);
       this.unbindSocket(socket, false);
     });
   }

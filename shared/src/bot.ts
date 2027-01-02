@@ -489,11 +489,25 @@ function buildHardContext(state: GameState, botId: string): HardStrategicContext
       if (bestExtra) targetContinents.add(bestExtra);
     }
   } else {
-    // Anche con obiettivi non-continente (24 terr, 18x2, distruggi), punta ai continenti vicini al completamento per ottenere bonus armate
+    // Anche con obiettivi non-continente (24 terr, 18x2, distruggi, WORLD_DOMINATION 1v1),
+    // punta ai continenti vicini al completamento o col miglior ROI bonus/confini
+    let bestRoiCont: ContinentId | null = null;
+    let bestRoiScore = -Infinity;
     for (const c of CONTINENTS) {
-      if (continentShare(state, c.id, botId) >= 0.5) {
+      const share = continentShare(state, c.id, botId);
+      if (share >= 0.5 && share < 1) {
         targetContinents.add(c.id);
       }
+      if (share < 1 && obj?.kind === 'WORLD_DOMINATION') {
+        const sc = share * 24 + c.bonus * 2.5 - c.expectedTerritories;
+        if (sc > bestRoiScore) {
+          bestRoiScore = sc;
+          bestRoiCont = c.id;
+        }
+      }
+    }
+    if (targetContinents.size === 0 && bestRoiCont) {
+      targetContinents.add(bestRoiCont);
     }
   }
 
@@ -973,6 +987,7 @@ interface ExpertContext {
   eliminationTargets: Map<string, { priority: number; totalArmies: number; cardCount: number }>;
   destroyTargetId: string | null;
   is18Min2: boolean;
+  isWorldDomination: boolean;
 }
 
 function viewEnemyNeighbors(
@@ -1007,6 +1022,8 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
 
   const obj = view.myObjective;
   const is18Min2 = obj?.kind === 'territories_18_min2';
+  const isWorldDomination =
+    obj?.kind === 'WORLD_DOMINATION' || view.settings.gameMode === 'duel';
 
   let destroyTargetId: string | null = null;
   if (obj?.kind === 'destroy_color' && obj.targetColor && !view.myObjectiveIsFallback24) {
@@ -1049,9 +1066,10 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
       if (bestExtra) targetContinents.add(bestExtra);
     }
   } else {
-    // Scegli i continenti con miglior rapporto efficienza (bonus / confini) in cui abbiamo già una buona base
+    // Scegli i continenti con miglior rapporto efficienza (bonus / confini) in cui abbiamo già una buona base.
+    // In 1 vs 1 (WORLD_DOMINATION) seleziona sempre almeno il prossimo continente ad alto ROI finché non controlla 42/42.
     let bestOpportunistic: ContinentId | null = null;
-    let bestOppScore = 12; // soglia minima per puntare a un continente
+    let bestOppScore = isWorldDomination ? -Infinity : 12;
     for (const c of CONTINENTS) {
       if (controlledByMe.has(c.id)) continue;
       const myCnt = viewContinentOwnedCount(territories, c.id, botId);
@@ -1061,18 +1079,17 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
         .filter((t) => territories[t].ownerId !== botId)
         .reduce((s, t) => s + territories[t].armies, 0);
       const score = share * 26 + efficiency * 8 - enemyArmiesInCont * 0.65;
-      if (share >= 0.5 || score > bestOppScore) {
-        if (share >= 0.5) targetContinents.add(c.id);
-        if (score > bestOppScore) {
-          bestOppScore = score;
-          bestOpportunistic = c.id;
-        }
+      if (share >= 0.5) targetContinents.add(c.id);
+      if (score > bestOppScore) {
+        bestOppScore = score;
+        bestOpportunistic = c.id;
       }
     }
     if (bestOpportunistic) targetContinents.add(bestOpportunistic);
   }
 
   // 2. Identifica continenti posseduti da un avversario o a 1-2 territori dal completamento
+  const threatBoost = isWorldDomination ? 1.15 : 1;
   const enemyThreats: EnemyContinentThreat[] = [];
   for (const c of CONTINENTS) {
     const tids = TERRITORIES_BY_CONTINENT[c.id];
@@ -1085,7 +1102,7 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
           continentId: c.id,
           enemyId: p.id,
           missingCount: 0,
-          urgency: 58 + c.bonus * 8,
+          urgency: (58 + c.bonus * 8) * threatBoost,
         });
       } else if (missing === 1) {
         // Se l'unico territorio mancante non è già fortemente presidiato da noi, è una minaccia imminente
@@ -1097,7 +1114,7 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
             continentId: c.id,
             enemyId: p.id,
             missingCount: 1,
-            urgency: 30 + c.bonus * 4.5,
+            urgency: (30 + c.bonus * 4.5) * threatBoost,
           });
         }
       } else if (missing === 2 && tids.length >= 6) {
@@ -1105,7 +1122,7 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
           continentId: c.id,
           enemyId: p.id,
           missingCount: 2,
-          urgency: 14 + c.bonus * 2.5,
+          urgency: (14 + c.bonus * 2.5) * threatBoost,
         });
       }
     }
@@ -1180,15 +1197,17 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
     const isDestroyGoal = destroyTargetId === p.id;
     const richInCards = p.cardCount >= 3 && p.territoryCount <= 3;
     const lastStandWithCards = p.territoryCount === 1 && p.cardCount >= 1;
+    const duelEndgameSweep = isWorldDomination && p.territoryCount <= 5;
 
-    if (!isDestroyGoal && !richInCards && !lastStandWithCards) continue;
+    if (!isDestroyGoal && !richInCards && !lastStandWithCards && !duelEndgameSweep) continue;
 
-    const feasible = myAttackingSurplus + me.reserveArmies >= p.totalArmies * 1.25 + 2;
-    if (feasible || isDestroyGoal) {
-      let priority = p.cardCount * 11 - p.territoryCount * 5;
+    const feasible = myAttackingSurplus + me.reserveArmies >= p.totalArmies * 1.2 + 2;
+    if (feasible || isDestroyGoal || duelEndgameSweep) {
+      let priority = p.cardCount * 11 - p.territoryCount * 4;
       if (isDestroyGoal) priority += 65;
+      if (duelEndgameSweep) priority += 48;
       if (richInCards) priority += 26;
-      if (p.territoryCount === 1) priority += 22;
+      if (p.territoryCount === 1) priority += 28;
       eliminationTargets.set(p.id, {
         priority: Math.max(12, priority),
         totalArmies: p.totalArmies,
@@ -1211,6 +1230,7 @@ function buildExpertContext(view: PlayerGameView, botId: string): ExpertContext 
     eliminationTargets,
     destroyTargetId,
     is18Min2,
+    isWorldDomination,
   };
 }
 
@@ -1401,7 +1421,7 @@ function shouldPlayExpertTrisNow(
     }
   }
 
-  // 4) Consente di vincere subito per 24 territori o 18x2?
+  // 4) Consente di vincere subito per 24 territori, 18x2 o chiusura finale 42/42 in 1 vs 1?
   if (
     (ctx.view.myObjective?.kind === 'territories_24' || ctx.view.myObjectiveIsFallback24) &&
     ctx.owned.length >= 21
@@ -1411,8 +1431,11 @@ function shouldPlayExpertTrisNow(
   if (ctx.is18Min2 && ctx.owned.length >= 16) {
     return true;
   }
+  if (ctx.isWorldDomination && ctx.owned.length >= 34) {
+    return true;
+  }
 
-  // 5) Se siamo gravemente sotto-armati rispetto alla media tavolo, o in dominio schiacciante per chiudere la partita, incassa un tris ricco (>=8)
+  // 5) Se siamo gravemente sotto-armati rispetto alla media tavolo, o in dominio schiacciante per chiudere la partita, incassa un tris ricco (>=8, o >=6 in 1v1 dominante)
   const alivePlayers = ctx.view.players.filter((p) => !p.eliminated);
   const totalTableArmies = alivePlayers.reduce((s, p) => s + p.totalArmies, 0);
   const avgTableArmies = totalTableArmies / Math.max(1, alivePlayers.length);
@@ -1422,6 +1445,9 @@ function shouldPlayExpertTrisNow(
     return true;
   }
   if (ctx.me.totalArmies > totalTableArmies * 0.5 && gain >= 8 && !usesJoker) {
+    return true;
+  }
+  if (ctx.isWorldDomination && ctx.me.totalArmies > totalTableArmies * 0.55 && gain >= 6 && !usesJoker) {
     return true;
   }
 
@@ -1574,6 +1600,7 @@ function chooseExpertBotAction(view: PlayerGameView, botId: string): GameAction 
           const isCardHuntOrElim = Boolean(eliminatesDefender || elimInfo);
 
           const advancesTerritoryCountGoal =
+            ctx.isWorldDomination ||
             ctx.view.myObjective?.kind === 'territories_24' ||
             ctx.view.myObjectiveIsFallback24 ||
             ctx.is18Min2;
@@ -1595,8 +1622,8 @@ function chooseExpertBotAction(view: PlayerGameView, botId: string): GameAction 
             minRequiredWinProb = 0.25;
           } else if (breaksOwnedEnemyCont) {
             minRequiredWinProb = 0.48;
-          } else if (eliminatesDefender && (defPlayer?.cardCount ?? 0) >= 2) {
-            minRequiredWinProb = 0.5;
+          } else if (eliminatesDefender && ((defPlayer?.cardCount ?? 0) >= 2 || ctx.isWorldDomination)) {
+            minRequiredWinProb = 0.45;
           } else if (completesOwnCont) {
             minRequiredWinProb = 0.56;
           } else if (!view.conqueredThisTurn) {
@@ -1604,6 +1631,12 @@ function chooseExpertBotAction(view: PlayerGameView, botId: string): GameAction 
             minRequiredWinProb = 0.54;
           } else {
             // DISCIPLINA POST-CARTA: una volta presa la carta, attacca SOLO per obiettivi concreti!
+            // In 1 vs 1 (WORLD_DOMINATION) non esistono terzi giocatori, quindi ogni territorio tolto con buone probabilità riduce i rinforzi nemici.
+            const duelAdvantagePush =
+              ctx.isWorldDomination &&
+              (blitzOdds.winProbability >= 0.72 ||
+                (dominantTableLead && blitzOdds.winProbability >= 0.64));
+
             const hasConcreteGoal =
               breaksOwnedEnemyCont ||
               blocksNearEnemyCont ||
@@ -1611,11 +1644,18 @@ function chooseExpertBotAction(view: PlayerGameView, botId: string): GameAction 
               advancesTargetCont ||
               isCardHuntOrElim ||
               stepsTowardBreakOrDestroy ||
+              duelAdvantagePush ||
               (advancesTerritoryCountGoal && blitzOdds.winProbability >= 0.78) ||
               (dominantTableLead && blitzOdds.winProbability >= 0.8);
 
             if (!hasConcreteGoal) continue;
-            minRequiredWinProb = advancesTargetCont || isCardHuntOrElim ? 0.62 : 0.72;
+            minRequiredWinProb = duelAdvantagePush
+              ? dominantTableLead
+                ? 0.64
+                : 0.68
+              : advancesTargetCont || isCardHuntOrElim
+                ? 0.62
+                : 0.72;
           }
 
           if (blitzOdds.winProbability < minRequiredWinProb) {
